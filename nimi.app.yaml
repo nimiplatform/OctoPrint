@@ -1,0 +1,78 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.octoprint
+public_slug: octoprint
+carriers:
+  - managed-web
+  - web
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: OctoPrint
+    summary: Local-first 3D printer console with a real G-Code parser and 2D/Isometric layer visualizer, nozzle and bed temperature telemetry, Marlin/Klipper terminal simulator, filament spool and print cost ledger, JSON/CSV portability, and on-demand AI Print Doctor.
+  zh:
+    display_name: OctoPrint 3D 打印控制台
+    summary: 本地优先的 3D 打印工作台控制台，内置真实 G-Code 解析器与 2D/等轴测逐层路径可视化、喷头与热床温度遥测、Marlin/Klipper 终端模拟器、耗材卷与打印成本台账、JSON/CSV 导入导出及按需 AI 打印诊断。
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: print_doctor
+    capability_contract: text.generate
+    label: AI Print Defect & G-Code Doctor
+    description: Diagnoses FDM 3D printing defects such as stringing, warping, elephants foot, or under-extrusion and recommends tuned nozzle/bed temperature, cooling fan, speed, and retraction profiles.
+    required: true
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4491
+  web:
+    command: pnpm run dev:web
+    local_port: 4491
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: Gina Häußge & OctoPrint contributors; Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/OctoPrint
+  support_url: https://github.com/nimiplatform/OctoPrint/issues
