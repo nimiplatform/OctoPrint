@@ -4,44 +4,54 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
-  "description": "OctoPrint — Local-First 3D Printer Workshop Console, G-Code Layer Visualizer, Thermal Telemetry & Spool Ledger adapted for Nimi.",
+  "description": "OctoPrint Companion — native Nimi Desktop client connecting directly to your own OctoPrint 3D printer host over the official REST API with scoped main-process proxying, live thermal and job telemetry, explicit user-confirmed job controls, G-code file browsing, read-only AI Print Diagnostics Copilot, and cross-app printer integration.",
+  "author": "Gina Häußge & OctoPrint contributors; Nimi adaptation contributors",
+  "homepage": "https://github.com/nimiplatform/OctoPrint",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.24.0 <25.0.0"
+  },
+  "main": "dist-electron/main.js",
   "scripts": {
     "dev": "nimi-app dev --shell electron",
     "dev:shell": "nimi-app dev",
-    "dev:renderer": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4491 --strictPort",
-    "dev:web": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4491 --strictPort",
+    "dev:electron": "nimi-app dev --shell electron",
+    "dev:renderer": "vite --host 127.0.0.1 --port 4491 --strictPort",
     "build": "vite build --base=./",
-    "build:web": "vite build --mode web --base=/",
+    "build:electron": "tsc -p tsconfig.electron.json && node scripts/bundle-electron-preload.mjs",
+    "build:electron:production": "node scripts/clean-electron-production.mjs && pnpm run build && pnpm run build:electron && node scripts/package-electron-production.mjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "test:app": "vitest run",
-    "typecheck": "tsc --noEmit",
     "sync": "nimi-app sync",
     "check": "nimi-app check",
-    "pack": "nimi-app pack"
+    "pack": "nimi-app pack",
+    "postinstall": "install-electron --no"
   },
   "dependencies": {
     "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/kit": "^0.26.0",
     "@nimiplatform/sdk": "^0.26.0",
-    "lucide-react": "^0.469.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "lucide-react": "^0.487.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.0",
     "@nimiplatform/app-tools": "^0.17.0",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@tailwindcss/vite": "^4.1.14",
-    "@testing-library/jest-dom": "^6.6.3",
-    "@testing-library/react": "^16.1.0",
-    "@testing-library/user-event": "^14.5.2",
-    "@types/node": "^22.10.0",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.3.4",
-    "jsdom": "^25.0.1",
+    "electron": "45.7.0",
+    "esbuild": "^0.28.2",
+    "pngjs": "^7.0.0",
     "tailwindcss": "^4.1.14",
-    "typescript": "^5.7.3",
+    "typescript": "^5.9.2",
     "vite": "^6.4.6",
-    "vitest": "^3.1.1"
-  },
-  "packageManager": "pnpm@10.34.9"
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
+  }
 }

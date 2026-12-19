@@ -1,27 +1,32 @@
-# OctoPrint (Nimi App)
+# OctoPrint Companion (Nimi Native Desktop App)
 
-Local-first Nimi App adaptation of **OctoPrint** (`managed-web` + `web`), preserving upstream AGPL-3.0 licensing and OctoPrint's iconic octopus identity and industrial emerald workshop aesthetic while running cleanly in modern browsers with zero Python/Flask/Tornado backend overhead.
+Real native Electron companion for **OctoPrint** (`carriers: [native]`), connecting directly to your own OctoPrint 3D printer host over the official OctoPrint REST API (`X-Api-Key`) with a scoped main-process proxy, read-only AI Print Diagnostics Copilot (`Alt+P`), and strictly read-only cross-app telemetry integration.
 
 - **Upstream project:** https://github.com/OctoPrint/OctoPrint (baseline commit `7ec56f4`, AGPL-3.0)
 - **App ID:** `io.github.nimiplatform.octoprint`
 - **Public slug:** `octoprint`
-- **Carriers:** `managed-web`, `web` (`access_mode: guest-preview`, `surface_tone: auto`)
-- **Dev port:** `4491`
-- **AI Slot:** `print_doctor` (`text.generate`, on-demand AI Print Defect & G-Code Doctor)
-- **Integration Provider:** `io.github.nimiplatform.octoprint.jobs.v1` (`jobs.list`, `jobs.get_telemetry`)
+- **Carrier:** `native` (`access_mode: guest-preview`, `surface_tone: auto`)
+- **Dev renderer port:** `4491`
+- **AI Slot:** `diagnostics` (`text.generate`, required — strictly read-only advisory Print Diagnostics Copilot)
+- **Integration Provider:** `io.github.nimiplatform.octoprint.printer.v1` (`printer.get_telemetry`, `printer.list_jobs` — strictly read-only)
+- **Storage Policy:** `app-owned-os-storage` (`userData/octoprint-companion/{connection.json,proxy-allowlist.json}`)
+
+## Hardware Safety & Proxy Security
+
+- **Zero fake printer simulators:** Connects strictly to the user's own OctoPrint server (`http://octopi.local`, LAN IP, or `https://`).
+- **Physical safety boundary:** AI never sends heating, motion, G-code, or print-start commands to hardware. Only explicit user-confirmed `POST /api/job` (`pause`, `resume`, `cancel`) is permitted through the proxy.
+- **Scoped main-process proxy (`src-electron/octoprint-proxy.ts`):** Enforces a strict user-configured origin allowlist (`403` for unconfigured or metadata hosts), attaches `X-Api-Key` only in the main process, strips `X-Api-Key`/`Authorization`/`Cookie` on bodyless cross-origin redirects, and fails closed (`403`, 0 bytes forwarded) on cross-origin redirects carrying a request body.
 
 ## Development Commands
 
 ```bash
 pnpm install
-pnpm exec nimi-app sync
-pnpm run dev:web
 pnpm run typecheck
-pnpm test
+pnpm run test:app
 pnpm run build
-pnpm run build:web
-pnpm exec nimi-app check --json
-pnpm exec nimi-app pack --target desktop-universal --json
+pnpm run build:electron
+pnpm exec nimi-app sync
+pnpm exec nimi-app check
 ```
 
 ## License

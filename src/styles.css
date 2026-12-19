@@ -3,7 +3,6 @@
 :root {
   color-scheme: dark light;
 
-  /* Industrial dark workshop console (default) */
   --octo-bg: #0b1110;
   --octo-surface: #121c19;
   --octo-surface-alt: #182521;
@@ -13,19 +12,14 @@
   --octo-text: #eaf4f0;
   --octo-muted: #8da69d;
 
-  /* Iconic OctoPrint emerald brand palette */
   --octo-primary: #13c181;
   --octo-primary-deep: #0ea66e;
   --octo-primary-fg: #04150e;
 
-  /* Telemetry channel accents */
   --octo-nozzle: #f97316;
   --octo-bed: #38bdf8;
   --octo-amber: #f59e0b;
   --octo-red: #ef4444;
-  --octo-grid-line: rgba(141, 166, 157, 0.14);
-  --octo-terminal-bg: #080d0c;
-  --octo-canvas-bg: #080e0c;
 }
 
 @media (prefers-color-scheme: light) {
@@ -47,9 +41,6 @@
     --octo-bed: #0284c7;
     --octo-amber: #d97706;
     --octo-red: #dc2626;
-    --octo-grid-line: rgba(15, 29, 24, 0.1);
-    --octo-terminal-bg: #101816;
-    --octo-canvas-bg: #f8fbfa;
   }
 }
 
@@ -123,8 +114,4 @@ body,
   outline: none;
   border-color: var(--octo-primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--octo-primary) 22%, transparent);
-}
-
-input[type='range'] {
-  accent-color: var(--octo-primary);
 }

@@ -1,40 +1,48 @@
-# OctoPrint — 3D Printer Workshop Console & G-Code Studio
+# OctoPrint — Real 3D Printer Companion
 
-OctoPrint is a local-first 3D printing workshop console for inspecting real `.gcode` toolpaths layer by layer, monitoring dual-channel nozzle and heated-bed temperature curves, controlling simulated print jobs, querying a Marlin/Klipper-style serial terminal, and tracking filament spool consumption and print costs. Every core feature works immediately in your browser with no account, server, or sign-in required.
+OctoPrint is a native desktop companion for your own **OctoPrint** 3D printer host (`http://octopi.local`, LAN IP, or `https://` reverse proxy). It talks directly to your server using the official OctoPrint REST API (`X-Api-Key`) through a scoped local proxy so you can monitor live nozzle and heated-bed temperatures, follow active print progress, browse local and SD card G-code files, perform explicit user-confirmed pause/resume/cancel actions, and invoke on-demand advisory print diagnostics.
+
+> **No Local Simulator Included:** This app connects directly to a real OctoPrint server that you run on your network. It does not bundle a fake printer simulator or synthetic telemetry loop.
 
 ## First Steps
 
-1. **Control temperatures & simulate a print job immediately** — Open the **Control & Telemetry** console to inspect live dual-channel nozzle and heated-bed temperature charts, apply one-click filament presets (**PLA 205/60°C**, **PETG 240/80°C**, **ABS 255/100°C**, **TPU 220/50°C**), start/pause/cancel queued jobs with speed and flow overrides, or send G-Code commands (`M105`, `M114`, `G28`, `M503`, `M104 S215`) in the serial terminal.
-2. **Inspect real G-Code toolpaths in 2D or Isometric 3D** — Switch to **G-Code Studio** to scrub layer by layer (`Layer 1 .. N`) across three preloaded print jobs (*Voron Calibration Cube*, *Cable Clip Rack*, and *Gridfinity 2×2 Bin*) or drag and drop your own `.gcode` file to compute exact layer Z heights, extrusion length and weight, bounding box dimensions, travel vs. extrusion moves, and estimated print time.
-3. **Track filament spools, print history, and maintenance** — Open **Spools & Ledger** to manage loaded filament spools in grams and cost per kilogram, log print outcomes with calculated material cost, track printer maintenance milestones, and export or import your entire workshop ledger as JSON or CSV.
+1. **Generate an OctoPrint API key** — Open your OctoPrint web UI, go to **Settings → Application Keys** (or **API**), and copy an Application Key or Global API Key.
+2. **Connect your host** — Launch OctoPrint Companion, enter your OctoPrint Server URL (for example `http://octopi.local` or `http://192.168.1.50:5000`) and API Key, click **Test Connection** to verify `/api/version`, `/api/server`, and `/api/connection`, then click **Verify & Connect**.
+3. **Monitor live telemetry & jobs** — View real nozzle and heated-bed actual vs. target temperatures, operational flags, active job completion and remaining time, and your host's local and SD card G-code library.
+4. **Pause, resume, or cancel with explicit confirmation** — Physical job control commands (`POST /api/job`) always require an explicit human confirmation step before being sent to your printer.
 
-## Optional AI Print Doctor (Nimi Runtime)
+## On-Demand Print Diagnostics Copilot (`Alt+P`)
 
-Click **AI Print Doctor** in the header whenever you want on-demand troubleshooting powered by your connected Nimi PC (`print_doctor` text generation slot):
+Press **`Alt+P`** or click **Print Diagnostics** whenever you want read-only troubleshooting powered by your connected Nimi Runtime (`diagnostics` text generation slot):
 
-- Describe a print defect or slicing question (such as PETG stringing, warped corners, elephant's foot, or under-extrusion) or load the built-in sample prompt.
-- Review the structured root-cause diagnosis, recommended nozzle/bed temperatures, cooling fan percentage, print speed override, and pre-print checklist.
-- Apply the recommended tuning profile to your active printer targets and save it to your tuning profiles list in one click.
+- Grounded in live `/api/printer`, `/api/job`, and `/api/files` data from your connected OctoPrint host (API keys are never sent to AI).
+- Helps diagnose bed adhesion, warping, stringing, layer shifts, thermal lag or runaway clues, slicer tuning, and job time/filament estimates.
+- **Strictly Advisory & Read-Only:** AI never sends G-code, temperature changes, motion/jog commands, or print-start/pause/cancel commands to physical hardware.
 
-If Nimi is disconnected or `print_doctor` is not configured yet, invoking AI Print Doctor opens Nimi Center to guide setup while leaving all local jobs, profiles, spools, and terminal state intact.
+If Nimi Runtime is not connected or `diagnostics` is not configured yet, opening a diagnostic request brings up Nimi Center while leaving your live OctoPrint connection untouched.
 
-## Cross-App Print Jobs Integration
+## Cross-App Printer Telemetry Integration
 
-When connected to Nimi Runtime, OctoPrint passively registers a read-only local integration (`io.github.nimiplatform.octoprint.jobs.v1`) exposing `jobs.list` and `jobs.get_telemetry` so approved Nimi Apps can read queued print jobs, thermal readings, and active print progress.
+When connected to Nimi Runtime, OctoPrint registers a strictly read-only local integration provider (`io.github.nimiplatform.octoprint.printer.v1`) exposing:
 
-## Data & Privacy
+- `printer.get_telemetry` — live nozzle/bed temperatures, serial connection state, operational flags, and active print progress.
+- `printer.list_jobs` — active job summary and local/SD G-code file metadata.
 
-- All tuning profiles, filament spools, print history entries, maintenance records, and imported job metadata are stored locally in your browser's `localStorage` on this device.
-- Uploaded `.gcode` files are parsed entirely in memory inside your browser and are never uploaded to external servers.
-- Only the defect description and active printer/job summary you explicitly submit inside **AI Print Doctor** are sent to your configured Nimi Runtime model.
+Both operations fail closed when no OctoPrint host is connected, never return raw API keys, and expose zero hardware mutation commands.
+
+## Data, Storage & Security
+
+- Your OctoPrint server URL, optional label, and `X-Api-Key` are saved locally inside the app's native Electron profile (`userData/octoprint-companion/connection.json` and `proxy-allowlist.json`).
+- Network requests are proxied strictly to your configured OctoPrint origin; requests to any unconfigured origin or cloud-metadata address are rejected (`403`), cross-origin redirects carrying request bodies fail closed (`403`), and bodyless cross-origin redirects strip `X-Api-Key`, `Authorization`, and `Cookie`.
+- Only the question and live read-only telemetry summary you submit inside **Print Diagnostics Copilot** are sent to your configured Nimi Runtime model.
 
 ## Limitations
 
-- This standalone local-first edition runs completely in the browser without requiring Python, Flask, Tornado, OctoPi, or direct USB serial hardware access; printer motion, thermal ramps, and Marlin/Klipper terminal commands execute against an accurate built-in workshop simulator.
-- Browser `localStorage` caps persistent workspace snapshots; very large custom `.gcode` files remain loaded for the active session and can be re-dropped at any time.
+- Requires an existing reachable OctoPrint host with REST API access enabled; direct USB serial management, firmware flashing, G-code upload, and heater/motion jogging remain in your OctoPrint web UI by design.
+- If your OctoPrint server is reachable but the printer serial port is closed (`HTTP 409` on `/api/printer`), telemetry shows the offline serial status rather than fabricated temperature values.
 
 ## Help & Upstream Project
 
-- OctoPrint Nimi adaptation & issue tracker: https://github.com/nimiplatform/OctoPrint/issues
+- OctoPrint Nimi Companion issues: https://github.com/nimiplatform/OctoPrint/issues
 - Upstream OctoPrint project (AGPL-3.0): https://github.com/OctoPrint/OctoPrint
-- OctoPrint official documentation & community: https://docs.octoprint.org
+- Official OctoPrint REST API documentation: https://docs.octoprint.org/en/master/api/

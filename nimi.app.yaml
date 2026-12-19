@@ -4,50 +4,51 @@ profile: standalone
 app_id: io.github.nimiplatform.octoprint
 public_slug: octoprint
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: OctoPrint
-    summary: Local-first 3D printer console with a real G-Code parser and 2D/Isometric layer visualizer, nozzle and bed temperature telemetry, Marlin/Klipper terminal simulator, filament spool and print cost ledger, JSON/CSV portability, and on-demand AI Print Doctor.
+    summary: Real OctoPrint 3D Printer Companion connecting to your own OctoPrint host via the official REST API (X-Api-Key) for live thermal telemetry, job monitoring, user-confirmed pause/resume/cancel, G-code browsing, and read-only AI Diagnostics.
   zh:
-    display_name: OctoPrint 3D 打印控制台
-    summary: 本地优先的 3D 打印工作台控制台，内置真实 G-Code 解析器与 2D/等轴测逐层路径可视化、喷头与热床温度遥测、Marlin/Klipper 终端模拟器、耗材卷与打印成本台账、JSON/CSV 导入导出及按需 AI 打印诊断。
+    display_name: OctoPrint 3D 打印伴侣
+    summary: 真实 OctoPrint 3D 打印机原生伴侣，通过官方 REST API（X-Api-Key）直连您自己的 OctoPrint 主机，提供实时温控遥测、任务监控、人工确认暂停/恢复/取消、G-code 浏览与只读 AI 诊断。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
-  - slot_id: print_doctor
+  - slot_id: diagnostics
     capability_contract: text.generate
-    label: AI Print Defect & G-Code Doctor
-    description: Diagnoses FDM 3D printing defects such as stringing, warping, elephants foot, or under-extrusion and recommends tuned nozzle/bed temperature, cooling fan, speed, and retraction profiles.
+    label: Print Diagnostics Copilot
+    description: Read-only troubleshooting and slicer/G-code analysis grounded in live telemetry, job progress, and files from your connected OctoPrint host. Never sends hardware commands.
     required: true
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (octoprint-companion/connection.json)
+      purpose: Machine-local storage for your configured OctoPrint server URL, optional printer label, and X-Api-Key attached strictly by the local Electron main-process proxy for that host
+      expected_size_band: Under 64 KiB
+    - path_pattern: Electron userData within the Nimi host profile (octoprint-companion/proxy-allowlist.json)
+      purpose: Machine-local allowlist of the user-configured HTTP/HTTPS OctoPrint server origin permitted through the scoped main-process proxy
+      expected_size_band: Under 64 KiB
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4491
-  web:
-    command: pnpm run dev:web
-    local_port: 4491
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/octoprint-nimi-shell-win32-x64
+      runtime_entry: payload/octoprint-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/octoprint-nimi-shell-darwin-arm64
+      runtime_entry: payload/octoprint-nimi-shell.app/Contents/MacOS/octoprint-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -58,15 +59,15 @@ safety_profile:
     subject_notice: not-applicable
     outputs:
       - modality: text
-        exposure: exportable
+        exposure: in-app-only
         publication_control: not-applicable
         in_product_notice: present
-        export_visible_marking: absent
+        export_visible_marking: not-applicable
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
-    third_party_account: none
+    third_party_account: required
     user_content_sharing: none
     commercial_features: []
     sensitive_data_categories: []

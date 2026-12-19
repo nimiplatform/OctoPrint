@@ -5,12 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0b1411" />
-    <title>OctoPrint — 3D Printer Workshop Console &amp; G-Code Studio</title>
+    <title>OctoPrint — 3D Printer Companion</title>
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" href="./icon.png" />
   </head>
   <body class="antialiased">
-    <nimi-shell app-id="io.github.nimiplatform.octoprint"></nimi-shell>
+    <nimi-shell
+      app-id="io.github.nimiplatform.octoprint"
+      access-mode="guest-preview"
+      surface-tone="auto"
+    ></nimi-shell>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
