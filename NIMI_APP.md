@@ -32,8 +32,9 @@ Both operations fail closed when no OctoPrint host is connected, never return ra
 
 ## Data, Storage & Security
 
-- Your OctoPrint server URL, optional label, and `X-Api-Key` are saved locally inside the app's native Electron profile (`userData/octoprint-companion/connection.json` and `proxy-allowlist.json`).
-- Network requests are proxied strictly to your configured OctoPrint origin; requests to any unconfigured origin or cloud-metadata address are rejected (`403`), cross-origin redirects carrying request bodies fail closed (`403`), and bodyless cross-origin redirects strip `X-Api-Key`, `Authorization`, and `Cookie`.
+- Your OctoPrint server URL, optional label, and Electron `safeStorage`-encrypted `X-Api-Key` are saved locally inside the app's native Electron profile (`userData/octoprint-companion/connection.json` and `proxy-allowlist.json`, written atomically with `0600` permissions). If OS encryption (`safeStorage`) is unavailable, the API key fails closed to session-only memory and is never written to disk in plaintext; any legacy plaintext key is automatically purged on load or disconnect.
+- Network requests are strictly bound to your selected OctoPrint origin; requests to any unconfigured origin or cloud-metadata address are rejected (`403`), cross-origin redirects carrying request bodies fail closed (`403`), and bodyless cross-origin redirects strip `X-Api-Key`, `Authorization`, `Cookie`, and credential query parameters.
+- **Hardware Safety Policy:** The main-process proxy enforces canonical path decoding and a strict fail-closed read-only default. Printer motion, heating, arbitrary G-code, SD control, and print-start endpoints (`/api/printer/command`, `/api/printer/tool`, `/api/printer/bed`, `/api/printer/chamber`, `/api/printer/printhead`, `/api/files/*` writes, and `/api/job` `start`/`restart`) are unconditionally blocked (`403`), including percent-encoded paths and method-override smuggling attempts. Only explicit user-confirmed `POST /api/job` `pause`, `resume`, and `cancel` commands are permitted.
 - Only the question and live read-only telemetry summary you submit inside **Print Diagnostics Copilot** are sent to your configured Nimi Runtime model.
 
 ## Limitations

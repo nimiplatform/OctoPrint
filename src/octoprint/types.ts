@@ -1,9 +1,21 @@
+export type OctoPrintReconnectReason =
+  | 'legacy-plaintext-purged'
+  | 'encryption-unavailable'
+  | 'session-only-reconnect';
+
+export interface OctoPrintReconnectHint {
+  readonly serverUrl: string;
+  readonly label: string;
+  readonly reason: OctoPrintReconnectReason;
+}
+
 export interface OctoPrintPublicConnection {
   readonly serverUrl: string;
   readonly serverOrigin: string;
   readonly label: string;
   readonly hasApiKey: true;
   readonly updatedAt: string;
+  readonly sessionOnly: boolean;
   readonly proxyBaseUrl: string;
 }
 

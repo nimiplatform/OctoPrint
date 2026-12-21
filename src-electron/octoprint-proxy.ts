@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const OCTOPRINT_PROXY_PREFIX = '/_octoprint_proxy';
@@ -14,15 +14,39 @@ const CREDENTIAL_REQUEST_HEADERS = [
   'x-api-key',
 ] as const;
 
+const METHOD_OVERRIDE_HEADERS = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+] as const;
+
+const METHOD_OVERRIDE_QUERY_KEYS = new Set(['_method', 'method']);
+
+// Client-supplied credential headers (X-Api-Key, Authorization, Cookie) are NEVER
+// forwarded from the renderer; only the main process injects X-Api-Key for the
+// selected printer origin.
 const FORWARDED_REQUEST_HEADERS = [
   'accept',
   'accept-language',
-  ...CREDENTIAL_REQUEST_HEADERS,
   'cache-control',
   'content-type',
   'if-modified-since',
   'if-none-match',
 ] as const;
+
+const CREDENTIAL_QUERY_KEYS = new Set([
+  'access_token',
+  'api_key',
+  'apikey',
+  'auth',
+  'key',
+  'password',
+  'secret',
+  'session',
+  'token',
+  'x-api-key',
+  'x_api_key',
+]);
 
 const STRIPPED_RESPONSE_HEADERS = new Set([
   'clear-site-data',
@@ -60,13 +84,22 @@ const BLOCKED_METADATA_HOSTS = new Set([
   'octoprint.invalid',
 ]);
 
-const ALLOWED_GET_EXACT_API_PATHS = new Set([
-  '/api/version',
-  '/api/server',
-  '/api/connection',
-  '/api/printer',
-  '/api/job',
-  '/api/files',
+const ALLOWED_GET_EXACT_API_SEGMENTS = new Set([
+  'version',
+  'server',
+  'connection',
+  'printer',
+  'job',
+  'files',
+]);
+
+const FORBIDDEN_HARDWARE_PRINTER_SUBPATHS = new Set([
+  'bed',
+  'chamber',
+  'command',
+  'printhead',
+  'sd',
+  'tool',
 ]);
 
 function hasControlChars(value: string): boolean {
@@ -103,6 +136,20 @@ function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
+async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  await mkdir(dir, { mode: 0o700, recursive: true });
+  const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  const tempPath = `${filePath}.tmp-${suffix}`;
+  try {
+    await writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export class OctoPrintProxyValidationError extends Error {
   readonly statusCode: number;
 
@@ -113,12 +160,30 @@ export class OctoPrintProxyValidationError extends Error {
   }
 }
 
+export type OctoPrintReconnectReason =
+  | 'legacy-plaintext-purged'
+  | 'encryption-unavailable'
+  | 'session-only-reconnect';
+
+export interface OctoPrintReconnectHint {
+  readonly serverUrl: string;
+  readonly label: string;
+  readonly reason: OctoPrintReconnectReason;
+}
+
+export interface OctoPrintSecretCipher {
+  readonly isAvailable: () => boolean;
+  readonly encrypt: (plaintext: string) => string;
+  readonly decrypt: (ciphertext: string) => string;
+}
+
 export interface OctoPrintConnectionProfile {
   readonly serverUrl: string;
   readonly serverOrigin: string;
   readonly apiKey: string;
   readonly label: string;
   readonly updatedAt: string;
+  readonly sessionOnly: boolean;
 }
 
 export interface OctoPrintPublicConnectionProfile {
@@ -127,17 +192,22 @@ export interface OctoPrintPublicConnectionProfile {
   readonly label: string;
   readonly hasApiKey: true;
   readonly updatedAt: string;
+  readonly sessionOnly: boolean;
 }
 
 export interface ParsedOctoPrintProxyTarget {
   readonly targetOrigin: string;
   readonly targetUrl: URL;
+  readonly canonicalPathSegments: readonly string[];
+  readonly canonicalPathname: string;
+  readonly rawRestPathname: string;
 }
 
 export interface OctoPrintProxyHandlerOptions {
   readonly allowlist: OctoPrintOriginAllowlist;
   readonly activeServerUrl?: string | null;
   readonly getActiveAuthHeaders?: (origin: string) => Record<string, string> | null;
+  readonly getActiveServerBasePath?: (origin: string) => string | null;
   readonly fetchImpl?: typeof fetch;
   readonly rendererOrigin: string;
   readonly signal?: AbortSignal;
@@ -169,6 +239,98 @@ export interface OctoPrintConnectionTestResult {
 
 export function isOctoPrintProxyPathname(pathname: string): boolean {
   return pathname === OCTOPRINT_PROXY_PREFIX || pathname.startsWith(`${OCTOPRINT_PROXY_PREFIX}/`);
+}
+
+export function parseCanonicalPathSegments(rawPathname: string): readonly string[] {
+  if (typeof rawPathname !== 'string' || hasControlChars(rawPathname)) {
+    throw new OctoPrintProxyValidationError(
+      'Proxy target path contains control characters.',
+      400,
+    );
+  }
+  if (rawPathname.includes('\\')) {
+    throw new OctoPrintProxyValidationError(
+      'Proxy target path contains forbidden characters.',
+      400,
+    );
+  }
+
+  const trimmedStart = rawPathname.startsWith('/') ? rawPathname.slice(1) : rawPathname;
+  if (trimmedStart === '') {
+    return [];
+  }
+
+  const rawSegments = trimmedStart.split('/');
+  const canonical: string[] = [];
+
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const rawSegment = rawSegments[i] ?? '';
+    if (rawSegment === '') {
+      if (i === rawSegments.length - 1) {
+        continue;
+      }
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path contains empty segments.',
+        400,
+      );
+    }
+
+    if (/%2f|%5c|%00/iu.test(rawSegment)) {
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path segment contains encoded path separators or NUL bytes.',
+        400,
+      );
+    }
+
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path segment has invalid percent-encoding.',
+        400,
+      );
+    }
+
+    if (decoded.includes('\0') || hasControlChars(decoded)) {
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path segment contains control characters.',
+        400,
+      );
+    }
+
+    if (decoded.includes('/') || decoded.includes('\\')) {
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path segment contains forbidden path separators.',
+        400,
+      );
+    }
+
+    if (decoded === '.' || decoded === '..') {
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path must not contain dot traversal segments.',
+        400,
+      );
+    }
+
+    if (/%2f|%5c|%00|%2e/iu.test(decoded)) {
+      throw new OctoPrintProxyValidationError(
+        'Proxy target path segment contains double-encoded path sequences.',
+        400,
+      );
+    }
+
+    canonical.push(decoded);
+  }
+
+  return canonical;
+}
+
+function buildCanonicalPathname(segments: readonly string[]): string {
+  if (segments.length === 0) {
+    return '/';
+  }
+  return `/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`;
 }
 
 export function validateOctoPrintServerOrigin(rawUrl: string): string {
@@ -220,11 +382,16 @@ export function validateOctoPrintServerOrigin(rawUrl: string): string {
 }
 
 export function normalizeOctoPrintServerUrl(rawUrl: string): string {
-  validateOctoPrintServerOrigin(rawUrl);
+  const origin = validateOctoPrintServerOrigin(rawUrl);
   const parsed = new URL(rawUrl.trim());
-  const cleanPath = parsed.pathname.replace(/\/+$/u, '');
-  const subpath = cleanPath === '/' ? '' : cleanPath;
-  return `${parsed.origin}${subpath}`;
+  if (parsed.search || parsed.hash) {
+    throw new OctoPrintProxyValidationError(
+      'OctoPrint server URL must not contain query parameters or hash fragments.',
+    );
+  }
+  const canonicalSegments = parseCanonicalPathSegments(parsed.pathname);
+  const subpath = canonicalSegments.length > 0 ? buildCanonicalPathname(canonicalSegments) : '';
+  return `${origin}${subpath}`;
 }
 
 export function validateOctoPrintApiKey(rawKey: unknown): string {
@@ -249,6 +416,7 @@ export function toPublicConnectionProfile(
     label: profile.label,
     hasApiKey: true,
     updatedAt: profile.updatedAt,
+    sessionOnly: profile.sessionOnly,
   };
 }
 
@@ -297,8 +465,10 @@ export class OctoPrintOriginAllowlist {
       const raw = await readFile(this.storageFilePath, 'utf8');
       const parsed = JSON.parse(raw) as { origins?: unknown };
       if (!Array.isArray(parsed?.origins)) {
+        this.origins.clear();
         return;
       }
+      this.origins.clear();
       for (const item of parsed.origins) {
         if (typeof item !== 'string') {
           continue;
@@ -310,7 +480,8 @@ export class OctoPrintOriginAllowlist {
         }
       }
     } catch {
-      // Allowlist file does not exist yet on fresh install.
+      // Allowlist file does not exist yet on fresh install or is unreadable.
+      this.origins.clear();
     }
   }
 
@@ -320,11 +491,7 @@ export class OctoPrintOriginAllowlist {
       if (typeof item !== 'string' || !item.trim()) {
         continue;
       }
-      try {
-        next.add(validateOctoPrintServerOrigin(item));
-      } catch {
-        // Ignore invalid URLs.
-      }
+      next.add(validateOctoPrintServerOrigin(item));
     }
     this.origins.clear();
     for (const origin of next) {
@@ -345,57 +512,161 @@ export class OctoPrintOriginAllowlist {
     if (!this.storageFilePath) {
       return;
     }
-    const dir = path.dirname(this.storageFilePath);
-    await mkdir(dir, { mode: 0o700, recursive: true });
-    await writeFile(
+    await writeFileAtomic(
       this.storageFilePath,
       `${JSON.stringify({ origins: this.list() }, null, 2)}\n`,
-      { encoding: 'utf8', mode: 0o600 },
     );
   }
 }
 
+interface StoredConnectionFilePayload {
+  readonly serverUrl?: unknown;
+  readonly serverOrigin?: unknown;
+  readonly label?: unknown;
+  readonly apiKey?: unknown;
+  readonly apiKeyEncrypted?: unknown;
+  readonly updatedAt?: unknown;
+}
+
 export class OctoPrintConnectionStore {
   private profile: OctoPrintConnectionProfile | null = null;
+  private reconnectHint: OctoPrintReconnectHint | null = null;
   private readonly storageFilePath: string | null;
   private readonly allowlist: OctoPrintOriginAllowlist;
+  private readonly cipher?: OctoPrintSecretCipher;
 
-  constructor(storageFilePath: string | null, allowlist: OctoPrintOriginAllowlist) {
+  constructor(
+    storageFilePath: string | null,
+    allowlist: OctoPrintOriginAllowlist,
+    cipher?: OctoPrintSecretCipher,
+  ) {
     this.storageFilePath = storageFilePath;
     this.allowlist = allowlist;
+    this.cipher = cipher;
   }
 
-  async load(): Promise<void> {
+  private async writeDiskPayload(payload: Record<string, unknown>): Promise<void> {
     if (!this.storageFilePath) {
       return;
     }
+    await writeFileAtomic(this.storageFilePath, `${JSON.stringify(payload, null, 2)}\n`);
+  }
+
+  async load(): Promise<OctoPrintConnectionProfile | null> {
+    if (!this.storageFilePath) {
+      await this.allowlist.syncOrigins(this.profile ? [this.profile.serverOrigin] : []);
+      return this.profile;
+    }
+
+    let raw: string;
     try {
-      const raw = await readFile(this.storageFilePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<OctoPrintConnectionProfile> | null;
-      if (!parsed || typeof parsed !== 'object') {
-        return;
+      raw = await readFile(this.storageFilePath, 'utf8');
+    } catch {
+      this.profile = null;
+      this.reconnectHint = null;
+      await this.allowlist.syncOrigins([]);
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(raw) as StoredConnectionFilePayload | null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid OctoPrint connection payload.');
       }
-      const serverUrl = normalizeOctoPrintServerUrl(String(parsed.serverUrl ?? ''));
+
+      const serverUrl = normalizeOctoPrintServerUrl(
+        typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
+      );
       const serverOrigin = new URL(serverUrl).origin;
-      const apiKey = validateOctoPrintApiKey(parsed.apiKey);
       const rawLabel = typeof parsed.label === 'string' ? parsed.label.trim() : '';
-      const label = rawLabel ? rawLabel.slice(0, 80) : new URL(serverUrl).host;
+      const label = rawLabel && !hasControlChars(rawLabel)
+        ? rawLabel.slice(0, 80)
+        : new URL(serverUrl).host;
       const updatedAt =
         typeof parsed.updatedAt === 'string' && parsed.updatedAt.trim()
           ? parsed.updatedAt.trim()
           : new Date().toISOString();
 
-      this.profile = {
-        serverUrl,
-        serverOrigin,
-        apiKey,
-        label,
-        updatedAt,
-      };
-      await this.allowlist.syncOrigins([serverOrigin]);
-    } catch {
-      // Missing or corrupted file stays cleanly unconfigured (fail-closed).
+      const hasLegacyPlaintext =
+        typeof parsed.apiKey === 'string' && parsed.apiKey.trim().length > 0;
+      const hasEncryptedField =
+        typeof parsed.apiKeyEncrypted === 'string' && parsed.apiKeyEncrypted.trim().length > 0;
+
+      let apiKey: string | null = null;
+      if (hasEncryptedField && this.cipher?.isAvailable()) {
+        try {
+          apiKey = validateOctoPrintApiKey(
+            this.cipher.decrypt((parsed.apiKeyEncrypted as string).trim()),
+          );
+        } catch {
+          apiKey = null;
+        }
+      }
+
+      if (apiKey) {
+        if (hasLegacyPlaintext || 'apiKey' in parsed) {
+          await this.writeDiskPayload({
+            serverUrl,
+            serverOrigin,
+            label,
+            apiKeyEncrypted: (parsed.apiKeyEncrypted as string).trim(),
+            updatedAt,
+          });
+        }
+        this.profile = {
+          serverUrl,
+          serverOrigin,
+          apiKey,
+          label,
+          updatedAt,
+          sessionOnly: false,
+        };
+        this.reconnectHint = null;
+        await this.allowlist.syncOrigins([serverOrigin]);
+        return this.profile;
+      }
+
+      // Fail closed: never accept plaintext apiKey from disk. Purge legacy plaintext keys
+      // and clear the proxy allowlist until the operator reconnects.
       this.profile = null;
+      if (hasLegacyPlaintext || 'apiKey' in parsed) {
+        await this.writeDiskPayload({
+          serverUrl,
+          serverOrigin,
+          label,
+          updatedAt,
+        });
+        this.reconnectHint = {
+          serverUrl,
+          label,
+          reason: 'legacy-plaintext-purged',
+        };
+      } else if (hasEncryptedField) {
+        this.reconnectHint = {
+          serverUrl,
+          label,
+          reason: 'encryption-unavailable',
+        };
+      } else {
+        this.reconnectHint = {
+          serverUrl,
+          label,
+          reason: 'session-only-reconnect',
+        };
+      }
+
+      await this.allowlist.syncOrigins([]);
+      return null;
+    } catch {
+      // Corrupted or unparseable connection file: purge if it may hold a legacy plaintext key,
+      // clear profile, and clear stale proxy allowlist (fail-closed).
+      if (raw.includes('apiKey')) {
+        await rm(this.storageFilePath, { force: true }).catch(() => undefined);
+      }
+      this.profile = null;
+      this.reconnectHint = null;
+      await this.allowlist.syncOrigins([]);
+      return null;
     }
   }
 
@@ -405,6 +676,25 @@ export class OctoPrintConnectionStore {
 
   getPublicProfile(): OctoPrintPublicConnectionProfile | null {
     return this.profile ? toPublicConnectionProfile(this.profile) : null;
+  }
+
+  getReconnectHint(): OctoPrintReconnectHint | null {
+    return this.reconnectHint;
+  }
+
+  getBasePathnameForOrigin(origin: string): string | null {
+    if (!this.profile) {
+      return null;
+    }
+    try {
+      const normalizedOrigin = validateOctoPrintServerOrigin(origin);
+      if (normalizedOrigin !== this.profile.serverOrigin) {
+        return null;
+      }
+      return new URL(this.profile.serverUrl).pathname;
+    } catch {
+      return null;
+    }
   }
 
   getAuthHeadersForOrigin(origin: string): Record<string, string> | null {
@@ -437,24 +727,50 @@ export class OctoPrintConnectionStore {
       ? rawLabel.slice(0, 80)
       : new URL(serverUrl).host;
 
+    let encryptedKey: string | null = null;
+    if (this.cipher?.isAvailable()) {
+      try {
+        const candidate = this.cipher.encrypt(apiKey);
+        if (typeof candidate === 'string' && candidate.trim()) {
+          encryptedKey = candidate.trim();
+        }
+      } catch {
+        encryptedKey = null;
+      }
+    }
+    const sessionOnly = encryptedKey === null;
+
     const next: OctoPrintConnectionProfile = {
       serverUrl,
       serverOrigin,
       apiKey,
       label,
       updatedAt: new Date().toISOString(),
+      sessionOnly,
     };
 
     this.profile = next;
-    await this.allowlist.syncOrigins([serverOrigin]);
-
-    if (this.storageFilePath) {
-      const dir = path.dirname(this.storageFilePath);
-      await mkdir(dir, { mode: 0o700, recursive: true });
-      await writeFile(this.storageFilePath, `${JSON.stringify(next, null, 2)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
+    this.reconnectHint = null;
+    try {
+      if (this.storageFilePath) {
+        // Security invariant: NEVER write plaintext apiKey to disk.
+        // When safeStorage is available, persist encrypted ciphertext (0o600, atomic rename).
+        // When safeStorage is unavailable, fail closed to session-only memory and overwrite
+        // any stale legacy plaintext file with non-sensitive server metadata only.
+        await this.writeDiskPayload({
+          serverUrl: next.serverUrl,
+          serverOrigin: next.serverOrigin,
+          label: next.label,
+          ...(encryptedKey ? { apiKeyEncrypted: encryptedKey } : {}),
+          updatedAt: next.updatedAt,
+        });
+      }
+      await this.allowlist.syncOrigins([serverOrigin]);
+    } catch (error) {
+      // Fail closed if persisting connection state or allowlist fails during connect/switch.
+      this.profile = null;
+      await this.allowlist.clear().catch(() => undefined);
+      throw error;
     }
 
     return next;
@@ -462,6 +778,7 @@ export class OctoPrintConnectionStore {
 
   async clear(): Promise<void> {
     this.profile = null;
+    this.reconnectHint = null;
     await this.allowlist.clear();
     if (this.storageFilePath) {
       await rm(this.storageFilePath, { force: true }).catch(() => undefined);
@@ -515,14 +832,28 @@ export function parseOctoPrintProxyRequestUrl(
     }
     const normalizedBase = normalizeOctoPrintServerUrl(activeServerUrl);
     const baseParsed = new URL(normalizedBase);
-    const basePath = baseParsed.pathname === '/' ? '' : baseParsed.pathname.replace(/\/+$/u, '');
+    const baseSegments = parseCanonicalPathSegments(baseParsed.pathname);
+    const rawRestPathname = `/${remainder}`;
+    const restSegments = parseCanonicalPathSegments(rawRestPathname);
+    const canonicalPathSegments = [...baseSegments, ...restSegments];
+    const canonicalPathname = buildCanonicalPathname(canonicalPathSegments);
+
     const targetUrl = new URL(baseParsed.origin);
-    targetUrl.pathname = `${basePath}/${remainder}`;
+    targetUrl.pathname = canonicalPathname;
     targetUrl.search = requestUrl.search;
     if (targetUrl.origin !== baseParsed.origin) {
       throw new OctoPrintProxyValidationError('Resolved target URL escaped target origin.', 403);
     }
-    return { targetOrigin: baseParsed.origin, targetUrl };
+    return {
+      targetOrigin: baseParsed.origin,
+      targetUrl,
+      canonicalPathSegments,
+      canonicalPathname,
+      rawRestPathname:
+        baseSegments.length > 0
+          ? `${buildCanonicalPathname(baseSegments)}${rawRestPathname}`
+          : rawRestPathname,
+    };
   }
 
   const segments = remainder.split('/');
@@ -569,71 +900,160 @@ export function parseOctoPrintProxyRequestUrl(
 
   const targetOrigin = validateOctoPrintServerOrigin(candidateBase.origin);
   const restSegments = segments.slice(2);
-  const restPath = restSegments.length > 0 ? `/${restSegments.join('/')}` : '/';
+  const rawRestPathname = restSegments.length > 0 ? `/${restSegments.join('/')}` : '/';
+  const canonicalPathSegments = parseCanonicalPathSegments(rawRestPathname);
+  const canonicalPathname = buildCanonicalPathname(canonicalPathSegments);
 
   const targetUrl = new URL(targetOrigin);
-  targetUrl.pathname = restPath;
+  targetUrl.pathname = canonicalPathname;
   targetUrl.search = requestUrl.search;
 
   if (targetUrl.origin !== targetOrigin) {
     throw new OctoPrintProxyValidationError('Resolved target URL escaped target origin.', 403);
   }
 
-  return { targetOrigin, targetUrl };
+  return {
+    targetOrigin,
+    targetUrl,
+    canonicalPathSegments,
+    canonicalPathname,
+    rawRestPathname,
+  };
 }
 
-function resolveApiRelativePath(targetUrl: URL, activeServerUrl?: string | null): string {
-  let pathname = targetUrl.pathname;
-  if (activeServerUrl) {
-    try {
-      const parsedActive = new URL(normalizeOctoPrintServerUrl(activeServerUrl));
-      const basePath = parsedActive.pathname === '/'
-        ? ''
-        : parsedActive.pathname.replace(/\/+$/u, '');
-      if (
-        parsedActive.origin === targetUrl.origin
-        && basePath
-        && pathname.startsWith(`${basePath}/`)
-      ) {
-        pathname = pathname.slice(basePath.length);
-      }
-    } catch {
-      // Ignore malformed activeServerUrl; fallback to raw pathname check.
+function assertNoMethodOverrideSmuggling(headers: Headers, url: URL): void {
+  for (const headerName of METHOD_OVERRIDE_HEADERS) {
+    if (headers.has(headerName)) {
+      throw new OctoPrintProxyValidationError(
+        `HTTP method override header "${headerName}" is forbidden by hardware safety policy.`,
+        403,
+      );
     }
   }
-  return pathname;
+  for (const key of url.searchParams.keys()) {
+    if (METHOD_OVERRIDE_QUERY_KEYS.has(key.trim().toLowerCase())) {
+      throw new OctoPrintProxyValidationError(
+        `HTTP method override query parameter "${key}" is forbidden by hardware safety policy.`,
+        403,
+      );
+    }
+  }
 }
 
-function validateOctoPrintRestSafetyPolicy(
+function hasPercentEncodedControlPrefix(
+  rawPathname: string,
+  baseSegmentCount: number,
+  expectedControlSegments: readonly string[],
+): boolean {
+  const trimmed = rawPathname.startsWith('/') ? rawPathname.slice(1) : rawPathname;
+  const rawParts = trimmed.split('/').filter((part, idx, arr) => part !== '' || idx !== arr.length - 1);
+  for (let i = 0; i < expectedControlSegments.length; i += 1) {
+    const rawSeg = rawParts[baseSegmentCount + i];
+    if (rawSeg !== expectedControlSegments[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Enforces OctoPrint Companion's strict read-only default & hardware safety policy:
+ * - Canonicalizes path segments and base path before policy checks (defeating percent-encoding,
+ *   traversal, empty segment, and subpath smuggling).
+ * - Unconditionally blocks ALL printer motion, heating, G-code, SD, and print-start endpoints
+ *   (`/api/printer/command`, `/api/printer/tool`, `/api/printer/bed`, `/api/printer/chamber`,
+ *   `/api/printer/printhead`, `/api/printer/sd`, `/api/files/*` writes, `/api/job` start/restart).
+ * - Only permits explicit human-confirmed `POST /api/job` (`pause`, `resume`, `cancel`) and
+ *   re-serializes the exact canonical JSON body so duplicate-key/payload smuggling is impossible.
+ */
+export function enforceOctoPrintHardwareSafetyPolicy(
   method: string,
-  apiPath: string,
+  rawOrCanonicalPathname: string,
   headers: Headers,
   bufferedBody?: ArrayBuffer,
-): void {
-  if (apiPath.includes('..') || hasControlChars(apiPath)) {
-    throw new OctoPrintProxyValidationError('Invalid OctoPrint API path.', 403);
-  }
+  configuredBasePathname = '/',
+): { readonly canonicalPostBody?: ArrayBuffer } {
+  const normalizedMethod = method.toUpperCase();
+  const segments = parseCanonicalPathSegments(rawOrCanonicalPathname);
+  const baseSegments = parseCanonicalPathSegments(configuredBasePathname);
 
-  if (method === 'GET' || method === 'HEAD') {
-    if (
-      ALLOWED_GET_EXACT_API_PATHS.has(apiPath)
-      || apiPath === '/api/files/local'
-      || apiPath === '/api/files/sdcard'
-      || apiPath.startsWith('/api/files/local/')
-      || apiPath.startsWith('/api/files/sdcard/')
-    ) {
-      return;
-    }
+  const matchesBasePath =
+    segments.length >= baseSegments.length
+    && baseSegments.every((seg, idx) => segments[idx] === seg);
+
+  if (!matchesBasePath) {
     throw new OctoPrintProxyValidationError(
-      `OctoPrint endpoint "${apiPath}" is not permitted by companion security policy.`,
+      'OctoPrint request path is outside the configured printer server base path.',
       403,
     );
   }
 
-  if (method === 'POST') {
-    if (apiPath !== '/api/job') {
+  const relativeSegments = segments.slice(baseSegments.length);
+  const seg0 = relativeSegments[0] ?? '';
+  const seg1 = relativeSegments[1] ?? '';
+  const seg2 = relativeSegments[2] ?? '';
+  const seg0Lower = seg0.toLowerCase();
+  const seg1Lower = seg1.toLowerCase();
+  const seg2Lower = seg2.toLowerCase();
+
+  // Explicit hardware danger rejection (case-insensitive on canonical decoded segments)
+  if (
+    seg0Lower === 'api'
+    && seg1Lower === 'printer'
+    && relativeSegments.length >= 3
+    && FORBIDDEN_HARDWARE_PRINTER_SUBPATHS.has(seg2Lower)
+  ) {
+    throw new OctoPrintProxyValidationError(
+      `Hardware motion, heating, and G-code endpoint "/api/printer/${seg2Lower}" is strictly blocked by OctoPrint Companion safety policy.`,
+      403,
+    );
+  }
+
+  if (normalizedMethod === 'GET' || normalizedMethod === 'HEAD') {
+    const isExactAllowedGet =
+      relativeSegments.length === 2
+      && seg0 === 'api'
+      && ALLOWED_GET_EXACT_API_SEGMENTS.has(seg1);
+
+    const isAllowedFileRead =
+      relativeSegments.length >= 3
+      && seg0 === 'api'
+      && seg1 === 'files'
+      && (seg2 === 'local' || seg2 === 'sdcard');
+
+    if (isExactAllowedGet || isAllowedFileRead) {
+      const expectedPrefix = isAllowedFileRead ? ['api', 'files', seg2] : ['api', seg1];
+      if (hasPercentEncodedControlPrefix(rawOrCanonicalPathname, baseSegments.length, expectedPrefix)) {
+        throw new OctoPrintProxyValidationError(
+          'Percent-encoded API control segments are forbidden by OctoPrint Companion safety policy.',
+          403,
+        );
+      }
+      return {};
+    }
+
+    throw new OctoPrintProxyValidationError(
+      `OctoPrint endpoint "${buildCanonicalPathname(relativeSegments)}" is not permitted by companion security policy.`,
+      403,
+    );
+  }
+
+  if (normalizedMethod === 'POST') {
+    const isExactJobEndpoint =
+      relativeSegments.length === 2
+      && seg0 === 'api'
+      && seg1 === 'job';
+
+    if (!isExactJobEndpoint) {
       throw new OctoPrintProxyValidationError(
-        `OctoPrint POST "${apiPath}" is forbidden; only user-confirmed POST /api/job pause/resume/cancel is permitted.`,
+        `OctoPrint POST "${buildCanonicalPathname(relativeSegments)}" is strictly forbidden by hardware safety policy; only user-confirmed POST /api/job pause/resume/cancel is permitted.`,
+        403,
+      );
+    }
+
+    if (hasPercentEncodedControlPrefix(rawOrCanonicalPathname, baseSegments.length, ['api', 'job'])) {
+      throw new OctoPrintProxyValidationError(
+        'Percent-encoded POST /api/job path is forbidden by hardware safety policy.',
         403,
       );
     }
@@ -649,11 +1069,13 @@ function validateOctoPrintRestSafetyPolicy(
       throw new OctoPrintProxyValidationError('Invalid POST /api/job command payload.', 400);
     }
 
+    let decodedText: string;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(Buffer.from(bufferedBody).toString('utf8'));
+      decodedText = new TextDecoder('utf-8', { fatal: true }).decode(bufferedBody);
+      parsed = JSON.parse(decodedText);
     } catch {
-      throw new OctoPrintProxyValidationError('POST /api/job body must be valid JSON.', 400);
+      throw new OctoPrintProxyValidationError('POST /api/job body must be valid UTF-8 JSON.', 400);
     }
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -662,24 +1084,67 @@ function validateOctoPrintRestSafetyPolicy(
 
     const body = parsed as Record<string, unknown>;
     const keys = Object.keys(body);
+
     if (body.command === 'cancel' && keys.length === 1) {
-      return;
+      const serialized = new TextEncoder().encode(JSON.stringify({ command: 'cancel' }));
+      return { canonicalPostBody: serialized.buffer as ArrayBuffer };
     }
+
     if (
       body.command === 'pause'
       && (body.action === 'pause' || body.action === 'resume')
+      && keys.length === 2
       && keys.every((k) => k === 'command' || k === 'action')
     ) {
-      return;
+      const serialized = new TextEncoder().encode(
+        JSON.stringify({ command: 'pause', action: body.action }),
+      );
+      return { canonicalPostBody: serialized.buffer as ArrayBuffer };
     }
 
     throw new OctoPrintProxyValidationError(
-      'Only user-confirmed pause, resume, and cancel commands are permitted on POST /api/job.',
+      'Only user-confirmed pause, resume, and cancel commands are permitted on POST /api/job; print-start and restart commands are blocked.',
       403,
     );
   }
 
-  throw new OctoPrintProxyValidationError(`Unsupported HTTP method: ${method}`, 405);
+  throw new OctoPrintProxyValidationError(`Unsupported HTTP method: ${normalizedMethod}`, 405);
+}
+
+function stripCrossOriginQueryCredentials(
+  sourceUrl: URL,
+  targetUrl: URL,
+  activeSecrets: readonly string[],
+): void {
+  const sourceValues = new Map<string, Set<string>>();
+  for (const [key, value] of sourceUrl.searchParams.entries()) {
+    const lower = key.toLowerCase();
+    if (!CREDENTIAL_QUERY_KEYS.has(lower)) {
+      continue;
+    }
+    let values = sourceValues.get(lower);
+    if (!values) {
+      values = new Set<string>();
+      sourceValues.set(lower, values);
+    }
+    values.add(value);
+  }
+
+  const keysToDelete = new Set<string>();
+  for (const [key, value] of targetUrl.searchParams.entries()) {
+    const lower = key.toLowerCase();
+    const isKnownCredentialKey = CREDENTIAL_QUERY_KEYS.has(lower);
+    const echoedFromSource = sourceValues.get(lower)?.has(value) ?? false;
+    const containsActiveSecret = activeSecrets.some(
+      (secret) => secret.length > 0 && value.includes(secret),
+    );
+    if (isKnownCredentialKey || echoedFromSource || containsActiveSecret) {
+      keysToDelete.add(key);
+    }
+  }
+  for (const key of keysToDelete) {
+    targetUrl.searchParams.delete(key);
+  }
 }
 
 export async function handleOctoPrintProxyRequest(
@@ -708,9 +1173,18 @@ export async function handleOctoPrintProxyRequest(
     return Response.json({ error: `Unsupported HTTP method: ${method}` }, { status: 405 });
   }
 
+  const requestUrl = new URL(request.url);
+  try {
+    assertNoMethodOverrideSmuggling(request.headers, requestUrl);
+  } catch (error) {
+    const status = error instanceof OctoPrintProxyValidationError ? error.statusCode : 403;
+    const message = error instanceof Error ? error.message : 'Forbidden OctoPrint request.';
+    return Response.json({ error: message }, { status });
+  }
+
   let parsedTarget: ParsedOctoPrintProxyTarget;
   try {
-    parsedTarget = parseOctoPrintProxyRequestUrl(new URL(request.url), options.activeServerUrl);
+    parsedTarget = parseOctoPrintProxyRequestUrl(requestUrl, options.activeServerUrl);
   } catch (error) {
     const status = error instanceof OctoPrintProxyValidationError ? error.statusCode : 400;
     const message = error instanceof Error ? error.message : 'Invalid OctoPrint proxy URL.';
@@ -724,16 +1198,51 @@ export async function handleOctoPrintProxyRequest(
     );
   }
 
-  const hasBody = method !== 'GET' && method !== 'HEAD';
-  const bufferedBody = hasBody && request.body ? await request.arrayBuffer() : undefined;
+  // Enforce strict selected-printer origin binding when activeServerUrl is provided.
+  let configuredBasePathname = '/';
+  if (options.activeServerUrl !== undefined) {
+    if (!options.activeServerUrl) {
+      return Response.json(
+        { error: 'No OctoPrint printer host is currently connected.' },
+        { status: 403 },
+      );
+    }
+    try {
+      const normalizedActive = normalizeOctoPrintServerUrl(options.activeServerUrl);
+      const parsedActive = new URL(normalizedActive);
+      if (parsedActive.origin !== parsedTarget.targetOrigin) {
+        return Response.json(
+          { error: 'Target OctoPrint origin does not match the selected printer host.' },
+          { status: 403 },
+        );
+      }
+      configuredBasePathname = parsedActive.pathname;
+    } catch {
+      return Response.json(
+        { error: 'Active OctoPrint server configuration is invalid.' },
+        { status: 403 },
+      );
+    }
+  } else if (options.getActiveServerBasePath) {
+    const basePath = options.getActiveServerBasePath(parsedTarget.targetOrigin);
+    if (basePath === null) {
+      return Response.json(
+        { error: 'Target OctoPrint origin does not match the selected printer host.' },
+        { status: 403 },
+      );
+    }
+    configuredBasePathname = basePath;
+  }
 
-  try {
-    const apiPath = resolveApiRelativePath(parsedTarget.targetUrl, options.activeServerUrl);
-    validateOctoPrintRestSafetyPolicy(method, apiPath, request.headers, bufferedBody);
-  } catch (error) {
-    const status = error instanceof OctoPrintProxyValidationError ? error.statusCode : 403;
-    const message = error instanceof Error ? error.message : 'Forbidden OctoPrint request.';
-    return Response.json({ error: message }, { status });
+  const mainProcessAuthHeaders = options.getActiveAuthHeaders?.(parsedTarget.targetOrigin) ?? null;
+  if (!mainProcessAuthHeaders) {
+    return Response.json(
+      {
+        error:
+          'No active OctoPrint API credentials are available for this origin. Connect to your OctoPrint host first.',
+      },
+      { status: 401 },
+    );
   }
 
   const forwardedHeaders = new Headers();
@@ -745,13 +1254,48 @@ export async function handleOctoPrintProxyRequest(
   }
   forwardedHeaders.set('accept-encoding', 'identity');
 
-  const mainProcessAuthHeaders = options.getActiveAuthHeaders?.(parsedTarget.targetOrigin);
-  if (mainProcessAuthHeaders) {
-    for (const [key, value] of Object.entries(mainProcessAuthHeaders)) {
-      if (value && !hasControlChars(value)) {
-        forwardedHeaders.set(key, value);
+  const activeSecrets: string[] = [];
+  let injectedApiKey = false;
+  for (const [key, value] of Object.entries(mainProcessAuthHeaders)) {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (trimmed && !hasControlChars(trimmed)) {
+      forwardedHeaders.set(key, trimmed);
+      activeSecrets.push(trimmed);
+      if (key.toLowerCase() === 'x-api-key') {
+        injectedApiKey = true;
       }
     }
+  }
+  if (!injectedApiKey) {
+    return Response.json(
+      {
+        error:
+          'Active OctoPrint API key is missing or invalid. Reconnect to your OctoPrint host.',
+      },
+      { status: 401 },
+    );
+  }
+
+  const hasBody = method !== 'GET' && method !== 'HEAD';
+  const bufferedBody = hasBody && request.body ? await request.arrayBuffer() : undefined;
+
+  let validatedBody = bufferedBody;
+  try {
+    const policyOutcome = enforceOctoPrintHardwareSafetyPolicy(
+      method,
+      parsedTarget.rawRestPathname,
+      request.headers,
+      bufferedBody,
+      configuredBasePathname,
+    );
+    if (policyOutcome.canonicalPostBody !== undefined) {
+      validatedBody = policyOutcome.canonicalPostBody;
+      forwardedHeaders.set('content-type', 'application/json');
+    }
+  } catch (error) {
+    const status = error instanceof OctoPrintProxyValidationError ? error.statusCode : 403;
+    const message = error instanceof Error ? error.message : 'Forbidden OctoPrint request.';
+    return Response.json({ error: message }, { status });
   }
 
   const signals: AbortSignal[] = [request.signal];
@@ -765,7 +1309,7 @@ export async function handleOctoPrintProxyRequest(
 
   let currentUrl = parsedTarget.targetUrl;
   let currentMethod = method;
-  let currentBody = bufferedBody;
+  let currentBody = validatedBody;
   let upstream: Response | undefined;
 
   try {
@@ -785,6 +1329,8 @@ export async function handleOctoPrintProxyRequest(
       }
 
       const locationHeader = upstream.headers.get('location');
+      void upstream.body?.cancel().catch(() => undefined);
+
       if (!locationHeader || hop === MAX_REDIRECT_HOPS) {
         return Response.json(
           { error: 'Upstream OctoPrint server returned an invalid or excessive redirect.' },
@@ -793,9 +1339,13 @@ export async function handleOctoPrintProxyRequest(
       }
 
       let nextUrl: URL;
+      let rawNextPathname: string;
       try {
         nextUrl = new URL(locationHeader, currentUrl);
         validateOctoPrintServerOrigin(nextUrl.origin);
+        rawNextPathname = nextUrl.pathname;
+        const canonicalNextSegments = parseCanonicalPathSegments(rawNextPathname);
+        nextUrl.pathname = buildCanonicalPathname(canonicalNextSegments);
       } catch (error) {
         const status = error instanceof OctoPrintProxyValidationError ? error.statusCode : 403;
         return Response.json(
@@ -821,7 +1371,7 @@ export async function handleOctoPrintProxyRequest(
       }
 
       if (nextUrl.origin !== currentUrl.origin) {
-        if (currentBody !== undefined) {
+        if (currentBody !== undefined || (currentMethod !== 'GET' && currentMethod !== 'HEAD')) {
           return Response.json(
             { error: 'Upstream cross-origin redirect with request body is forbidden.' },
             { status: 403 },
@@ -830,6 +1380,30 @@ export async function handleOctoPrintProxyRequest(
         for (const headerName of CREDENTIAL_REQUEST_HEADERS) {
           forwardedHeaders.delete(headerName);
         }
+        stripCrossOriginQueryCredentials(currentUrl, nextUrl, activeSecrets);
+      }
+
+      try {
+        assertNoMethodOverrideSmuggling(new Headers(), nextUrl);
+        const redirectBasePathname =
+          nextUrl.origin === parsedTarget.targetOrigin ? configuredBasePathname : '/';
+        const redirectOutcome = enforceOctoPrintHardwareSafetyPolicy(
+          currentMethod,
+          rawNextPathname,
+          request.headers,
+          currentBody,
+          redirectBasePathname,
+        );
+        if (redirectOutcome.canonicalPostBody !== undefined) {
+          currentBody = redirectOutcome.canonicalPostBody;
+        }
+      } catch (error) {
+        const status = error instanceof OctoPrintProxyValidationError ? error.statusCode : 403;
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Upstream redirect target was blocked by hardware safety policy.';
+        return Response.json({ error: message }, { status });
       }
 
       currentUrl = nextUrl;

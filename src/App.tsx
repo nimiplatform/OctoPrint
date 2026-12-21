@@ -12,6 +12,7 @@ import type {
   OctoPrintJobControlAction,
   OctoPrintLiveSnapshot,
   OctoPrintPublicConnection,
+  OctoPrintReconnectHint,
 } from './octoprint/types';
 
 const POLL_INTERVAL_MS = 4000;
@@ -19,7 +20,10 @@ const POLL_INTERVAL_MS = 4000;
 export function App() {
   const [booting, setBooting] = useState(true);
   const [connection, setConnection] = useState<OctoPrintPublicConnection | null>(null);
+  const [reconnectHint, setReconnectHint] = useState<OctoPrintReconnectHint | null>(null);
+  const [sessionOnlyNoticeDismissed, setSessionOnlyNoticeDismissed] = useState(false);
   const [editingHost, setEditingHost] = useState(false);
+  const [accountResetEpoch, setAccountResetEpoch] = useState(0);
 
   const [snapshot, setSnapshot] = useState<OctoPrintLiveSnapshot | null>(null);
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
@@ -38,8 +42,13 @@ export function App() {
   const pollCounterRef = useRef(0);
 
   // Passive Nimi lifecycle observer — never prompts on load and never wipes host config.
+  // On explicit sign-out or revocation (`retained === false`), clears ephemeral AI session output.
   useEffect(() => {
-    return startPassiveNimiLifecycleObserver();
+    return startPassiveNimiLifecycleObserver({
+      onAccountSessionCleared: () => {
+        setAccountResetEpoch((prev) => prev + 1);
+      },
+    });
   }, []);
 
   // Global Alt+P keyboard shortcut for Print Diagnostics Copilot drawer.
@@ -61,9 +70,17 @@ export function App() {
     let active = true;
     const loadSaved = async () => {
       try {
-        const saved = await window.octoprintNimiHost?.getConnection();
-        if (active && saved) {
+        const host = window.octoprintNimiHost;
+        const [saved, hint] = await Promise.all([
+          host?.getConnection() ?? Promise.resolve(null),
+          host?.getReconnectHint ? host.getReconnectHint().catch(() => null) : Promise.resolve(null),
+        ]);
+        if (!active) return;
+        if (saved) {
           setConnection(saved);
+          setReconnectHint(null);
+        } else if (hint) {
+          setReconnectHint(hint);
         }
       } catch {
         // Stay cleanly unconfigured if host bridge is unavailable.
@@ -178,6 +195,8 @@ export function App() {
   const handleDisconnect = async () => {
     await window.octoprintNimiHost?.disconnect();
     setConnection(null);
+    setReconnectHint(null);
+    setSessionOnlyNoticeDismissed(false);
     setSnapshot(null);
     setFetchError(null);
     setJobCommandFeedback(null);
@@ -197,12 +216,15 @@ export function App() {
     <>
       {!connection || editingHost ? (
         <ConnectHostView
-          initialServerUrl={connection?.serverUrl ?? ''}
-          initialLabel={connection?.label ?? ''}
+          initialServerUrl={connection?.serverUrl ?? reconnectHint?.serverUrl ?? ''}
+          initialLabel={connection?.label ?? reconnectHint?.label ?? ''}
+          reconnectHint={!connection ? reconnectHint : null}
           canCancel={Boolean(connection)}
           onCancel={() => setEditingHost(false)}
           onConnected={(saved) => {
             setConnection(saved);
+            setReconnectHint(null);
+            setSessionOnlyNoticeDismissed(false);
             setSnapshot(null);
             setFetchError(null);
             setJobCommandFeedback(null);
@@ -219,6 +241,8 @@ export function App() {
           fetchError={fetchError}
           jobCommandBusy={jobCommandBusy}
           jobCommandFeedback={jobCommandFeedback}
+          showSessionOnlyNotice={Boolean(connection.sessionOnly && !sessionOnlyNoticeDismissed)}
+          onDismissSessionOnlyNotice={() => setSessionOnlyNoticeDismissed(true)}
           onRefresh={() => void pollHost(connection, { includeFiles: true, manual: true })}
           onJobCommand={handleJobCommand}
           onSwitchHost={() => setEditingHost(true)}
@@ -237,6 +261,7 @@ export function App() {
         connection={connection}
         snapshot={snapshot}
         focusedFile={focusedFile}
+        accountResetEpoch={accountResetEpoch}
         onClearFocusedFile={() => setFocusedFile(null)}
         onClose={() => setDiagnosticsOpen(false)}
       />

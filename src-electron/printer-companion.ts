@@ -298,6 +298,7 @@ export class OctoPrintPrinterCompanion {
       allowlist: this.allowlist,
       activeServerUrl: profile.serverUrl,
       getActiveAuthHeaders: (origin) => this.connectionStore.getAuthHeadersForOrigin(origin),
+      getActiveServerBasePath: (origin) => this.connectionStore.getBasePathnameForOrigin(origin),
       fetchImpl: this.options.fetchImpl,
       rendererOrigin,
       signal,

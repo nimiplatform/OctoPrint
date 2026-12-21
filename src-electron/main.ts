@@ -1,5 +1,15 @@
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
-import { app, BrowserWindow, ipcMain, Menu, net, protocol, session, webContents } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  net,
+  protocol,
+  safeStorage,
+  session,
+  webContents,
+} from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,6 +22,7 @@ import {
   OctoPrintOriginAllowlist,
   testOctoPrintHostConnection,
   toPublicConnectionProfile,
+  type OctoPrintSecretCipher,
 } from './octoprint-proxy.js';
 import { OctoPrintPrinterCompanion } from './printer-companion.js';
 
@@ -98,6 +109,18 @@ function assertAllowedIpcSender(event: Electron.IpcMainInvokeEvent): void {
   }
 }
 
+const electronSafeStorageCipher: OctoPrintSecretCipher = {
+  isAvailable: () => {
+    try {
+      return safeStorage.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  },
+  encrypt: (plaintext) => safeStorage.encryptString(plaintext).toString('base64'),
+  decrypt: (ciphertext) => safeStorage.decryptString(Buffer.from(ciphertext, 'base64')),
+};
+
 void app.whenReady().then(async () => {
   if (process.platform === 'darwin' && !IS_PRODUCTION_BUNDLE && windowIcon) {
     app.dock?.setIcon(windowIcon);
@@ -109,8 +132,10 @@ void app.whenReady().then(async () => {
   connectionStore = new OctoPrintConnectionStore(
     path.join(companionDir, CONNECTION_FILENAME),
     allowlist,
+    electronSafeStorageCipher,
   );
-  await connectionStore.load();
+  const loadedConnection = await connectionStore.load();
+  await allowlist.syncOrigins(loadedConnection ? [loadedConnection.serverOrigin] : []);
 
   registerNimiElectronAppBridge({
     allowedRendererUrls,
@@ -161,6 +186,11 @@ void app.whenReady().then(async () => {
       ...pub,
       proxyBaseUrl: encodeOctoPrintProxyBaseUrl(pub.serverUrl, renderer.origin),
     };
+  });
+
+  ipcMain.handle('octoprint:get-reconnect-hint', async (event) => {
+    assertAllowedIpcSender(event);
+    return connectionStore?.getReconnectHint() ?? null;
   });
 
   ipcMain.handle(
@@ -219,6 +249,8 @@ void app.whenReady().then(async () => {
         allowlist,
         activeServerUrl: connectionStore?.get()?.serverUrl ?? null,
         getActiveAuthHeaders: (origin) => connectionStore?.getAuthHeadersForOrigin(origin) ?? null,
+        getActiveServerBasePath: (origin) =>
+          connectionStore?.getBasePathnameForOrigin(origin) ?? null,
         rendererOrigin: renderer.origin,
       });
     }

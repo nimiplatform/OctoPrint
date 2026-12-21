@@ -5,6 +5,7 @@ import type {
 import type {
   OctoPrintConnectionTestResult,
   OctoPrintPublicConnection,
+  OctoPrintReconnectHint,
 } from './octoprint/types';
 
 declare module 'react' {
@@ -18,6 +19,7 @@ declare module 'react' {
 
 export interface OctoPrintNimiHostBridge {
   getConnection(): Promise<OctoPrintPublicConnection | null>;
+  getReconnectHint?(): Promise<OctoPrintReconnectHint | null>;
   testConnection(input: {
     readonly serverUrl: string;
     readonly apiKey: string;

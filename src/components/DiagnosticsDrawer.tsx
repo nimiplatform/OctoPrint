@@ -27,6 +27,7 @@ export interface DiagnosticsDrawerProps {
   readonly connection: OctoPrintPublicConnection | null;
   readonly snapshot: OctoPrintLiveSnapshot | null;
   readonly focusedFile: OctoPrintFileEntry | null;
+  readonly accountResetEpoch?: number;
   readonly onClearFocusedFile: () => void;
   readonly onClose: () => void;
 }
@@ -36,6 +37,7 @@ export function DiagnosticsDrawer({
   connection,
   snapshot,
   focusedFile,
+  accountResetEpoch = 0,
   onClearFocusedFile,
   onClose,
 }: DiagnosticsDrawerProps) {
@@ -53,6 +55,16 @@ export function DiagnosticsDrawer({
       setStreaming(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (accountResetEpoch > 0) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setStreaming(false);
+      setOutput('');
+      setErrorMessage(null);
+    }
+  }, [accountResetEpoch]);
 
   useEffect(() => {
     return () => {

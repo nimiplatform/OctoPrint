@@ -2,7 +2,6 @@ schema_version: 2
 manifest_role: submitted-input
 profile: standalone
 app_id: io.github.nimiplatform.octoprint
-public_slug: octoprint
 carriers:
   - native
 surface_tone: auto
@@ -27,7 +26,7 @@ storage_policy:
   kind: app-owned-os-storage
   os_storage_disclosure:
     - path_pattern: Electron userData within the Nimi host profile (octoprint-companion/connection.json)
-      purpose: Machine-local storage for your configured OctoPrint server URL, optional printer label, and X-Api-Key attached strictly by the local Electron main-process proxy for that host
+      purpose: Machine-local storage for your configured OctoPrint server URL, optional printer label, and Electron safeStorage-encrypted X-Api-Key (never written in plaintext; if OS encryption is unavailable, the key stays in session-only memory) attached strictly by the local Electron main-process proxy for that host
       expected_size_band: Under 64 KiB
     - path_pattern: Electron userData within the Nimi host profile (octoprint-companion/proxy-allowlist.json)
       purpose: Machine-local allowlist of the user-configured HTTP/HTTPS OctoPrint server origin permitted through the scoped main-process proxy

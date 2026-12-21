@@ -14,20 +14,34 @@ import {
 import type {
   OctoPrintConnectionTestResult,
   OctoPrintPublicConnection,
+  OctoPrintReconnectHint,
 } from '../octoprint/types';
 
 export interface ConnectHostViewProps {
   readonly initialServerUrl?: string;
   readonly initialLabel?: string;
+  readonly reconnectHint?: OctoPrintReconnectHint | null;
   readonly canCancel?: boolean;
   readonly onCancel?: () => void;
   readonly onConnected: (connection: OctoPrintPublicConnection) => void;
   readonly onOpenDiagnostics: () => void;
 }
 
+function formatReconnectNotice(hint: OctoPrintReconnectHint): string {
+  switch (hint.reason) {
+    case 'legacy-plaintext-purged':
+      return 'A previously stored unencrypted OctoPrint API key was removed for security. Re-enter your API key to reconnect.';
+    case 'encryption-unavailable':
+      return 'Your saved API key could not be decrypted because OS credential encryption is unavailable. Re-enter your API key to connect for this session only.';
+    case 'session-only-reconnect':
+      return 'Your previous connection was session-only (API key was not saved to disk). Re-enter your API key to reconnect.';
+  }
+}
+
 export function ConnectHostView({
   initialServerUrl = '',
   initialLabel = '',
+  reconnectHint = null,
   canCancel = false,
   onCancel,
   onConnected,
@@ -185,6 +199,16 @@ export function ConnectHostView({
           </div>
 
           <form onSubmit={handleSaveAndConnect} className="space-y-4">
+            {reconnectHint ? (
+              <div
+                role="status"
+                className="rounded-lg border border-[var(--octo-amber)]/45 bg-[var(--octo-amber)]/10 px-3.5 py-2.5 text-xs text-[var(--octo-text)] flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-[var(--octo-amber)] shrink-0 mt-0.5" />
+                <span>{formatReconnectNotice(reconnectHint)}</span>
+              </div>
+            ) : null}
+
             <div>
               <label
                 htmlFor="octo-server-url"
@@ -243,8 +267,9 @@ export function ConnectHostView({
               </div>
               <p className="text-[11px] text-[var(--octo-muted)] mt-1">
                 In OctoPrint web UI, open <strong>Settings → Application Keys</strong> (or{' '}
-                <strong>API</strong>) and copy a key. Stored locally in the native Electron profile
-                and attached only by the scoped main-process proxy.
+                <strong>API</strong>) and copy a key. Encrypted with OS{' '}
+                <code className="octo-mono">safeStorage</code> (or held in session-only memory if OS
+                encryption is unavailable) and attached strictly by the scoped main-process proxy.
               </p>
             </div>
 
@@ -320,9 +345,10 @@ export function ConnectHostView({
           <div className="mt-6 pt-5 border-t border-[var(--octo-border)] flex items-start gap-2.5 text-xs text-[var(--octo-muted)]">
             <ShieldCheck className="w-4 h-4 text-[var(--octo-primary)] shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              <strong>Hardware Safety &amp; Origin Isolation:</strong> Requests are proxied strictly
-              to your configured OctoPrint origin. Physical pause/resume/cancel commands require
-              explicit confirmation, and AI Print Diagnostics is strictly read-only.
+              <strong>Hardware Safety &amp; Origin Isolation:</strong> Requests are bound strictly
+              to your selected OctoPrint origin. Printer motion, heating, G-code, and print-start
+              endpoints are blocked; physical pause/resume/cancel commands require explicit
+              confirmation, and AI Print Diagnostics is strictly read-only.
             </p>
           </div>
         </div>

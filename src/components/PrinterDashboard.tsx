@@ -41,6 +41,8 @@ export interface PrinterDashboardProps {
   readonly fetchError: string | null;
   readonly jobCommandBusy: boolean;
   readonly jobCommandFeedback: { readonly kind: 'ok' | 'error'; readonly message: string } | null;
+  readonly showSessionOnlyNotice?: boolean;
+  readonly onDismissSessionOnlyNotice?: () => void;
   readonly onRefresh: () => void;
   readonly onJobCommand: (action: OctoPrintJobControlAction) => Promise<void>;
   readonly onSwitchHost: () => void;
@@ -105,6 +107,8 @@ export function PrinterDashboard({
   fetchError,
   jobCommandBusy,
   jobCommandFeedback,
+  showSessionOnlyNotice = false,
+  onDismissSessionOnlyNotice,
   onRefresh,
   onJobCommand,
   onSwitchHost,
@@ -264,6 +268,31 @@ export function PrinterDashboard({
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-6 space-y-5">
+        {showSessionOnlyNotice ? (
+          <div
+            role="status"
+            className="octo-card border-[var(--octo-amber)]/45 bg-[var(--octo-amber)]/10 px-4 py-3 flex items-start justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-[var(--octo-amber)] shrink-0 mt-0.5" />
+              <span>
+                <strong>Session-only API key:</strong> OS credential encryption is unavailable on
+                this machine, so your OctoPrint API key is kept strictly in memory for this session
+                and was not written to disk. You will need to re-enter your API key on next launch.
+              </span>
+            </div>
+            {onDismissSessionOnlyNotice ? (
+              <button
+                type="button"
+                onClick={onDismissSessionOnlyNotice}
+                className="text-[var(--octo-muted)] hover:text-[var(--octo-text)] underline shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {fetchError ? (
           <div
             role="alert"

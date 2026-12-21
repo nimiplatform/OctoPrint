@@ -209,68 +209,89 @@ export async function startOctoPrintTestServer(
         return;
       }
 
-      if (method === 'GET' && apiPath === '/api/files') {
+      if (method === 'GET' && (apiPath === '/api/files' || apiPath === '/api/files/local' || apiPath === '/api/files/sdcard')) {
+        const allFiles = [
+          {
+            name: 'calibration',
+            path: 'calibration',
+            type: 'folder',
+            origin: 'local',
+            size: null,
+            date: null,
+            children: [
+              {
+                name: 'benchy_petg.gcode',
+                path: 'calibration/benchy_petg.gcode',
+                display: 'benchy_petg.gcode',
+                origin: 'local',
+                type: 'machinecode',
+                size: 2_845_120,
+                date: 1734500000,
+                gcodeAnalysis: {
+                  estimatedPrintTime: 4320,
+                  filament: { tool0: { length: 4120.5, volume: 9.91 } },
+                  dimensions: { width: 60.0, depth: 31.0, height: 48.0 },
+                },
+                prints: { success: 4, failure: 1 },
+              },
+            ],
+          },
+          {
+            name: 'bracket_v3.gcode',
+            path: 'bracket_v3.gcode',
+            display: 'bracket_v3.gcode',
+            origin: 'local',
+            type: 'machinecode',
+            size: 5_120_000,
+            date: 1734600000,
+            gcodeAnalysis: {
+              estimatedPrintTime: 7800,
+              filament: { tool0: { length: 8240.0, volume: 19.82 } },
+              dimensions: { width: 112.5, depth: 84.0, height: 34.2 },
+            },
+            prints: { success: 2, failure: 0 },
+          },
+          {
+            name: 'sd_spool_holder.gcode',
+            path: 'sd_spool_holder.gcode',
+            display: 'sd_spool_holder.gcode',
+            origin: 'sdcard',
+            type: 'machinecode',
+            size: 1_920_000,
+            date: 1734400000,
+            gcodeAnalysis: {
+              estimatedPrintTime: 3600,
+              filament: { tool0: { length: 3200.0, volume: 7.7 } },
+            },
+            prints: { success: 1, failure: 0 },
+          },
+        ];
+        const filteredFiles =
+          apiPath === '/api/files/local'
+            ? allFiles.filter((f) => f.origin === 'local')
+            : apiPath === '/api/files/sdcard'
+              ? allFiles.filter((f) => f.origin === 'sdcard')
+              : allFiles;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
-            files: [
-              {
-                name: 'calibration',
-                path: 'calibration',
-                type: 'folder',
-                origin: 'local',
-                size: null,
-                date: null,
-                children: [
-                  {
-                    name: 'benchy_petg.gcode',
-                    path: 'calibration/benchy_petg.gcode',
-                    display: 'benchy_petg.gcode',
-                    origin: 'local',
-                    type: 'machinecode',
-                    size: 2_845_120,
-                    date: 1734500000,
-                    gcodeAnalysis: {
-                      estimatedPrintTime: 4320,
-                      filament: { tool0: { length: 4120.5, volume: 9.91 } },
-                      dimensions: { width: 60.0, depth: 31.0, height: 48.0 },
-                    },
-                    prints: { success: 4, failure: 1 },
-                  },
-                ],
-              },
-              {
-                name: 'bracket_v3.gcode',
-                path: 'bracket_v3.gcode',
-                display: 'bracket_v3.gcode',
-                origin: 'local',
-                type: 'machinecode',
-                size: 5_120_000,
-                date: 1734600000,
-                gcodeAnalysis: {
-                  estimatedPrintTime: 7800,
-                  filament: { tool0: { length: 8240.0, volume: 19.82 } },
-                  dimensions: { width: 112.5, depth: 84.0, height: 34.2 },
-                },
-                prints: { success: 2, failure: 0 },
-              },
-              {
-                name: 'sd_spool_holder.gcode',
-                path: 'sd_spool_holder.gcode',
-                display: 'sd_spool_holder.gcode',
-                origin: 'sdcard',
-                type: 'machinecode',
-                size: 1_920_000,
-                date: 1734400000,
-                gcodeAnalysis: {
-                  estimatedPrintTime: 3600,
-                  filament: { tool0: { length: 3200.0, volume: 7.7 } },
-                },
-                prints: { success: 1, failure: 0 },
-              },
-            ],
+            files: filteredFiles,
             free: 12_884_901_888,
             total: 31_914_983_424,
+          }),
+        );
+        return;
+      }
+
+      if (method === 'GET' && apiPath === '/api/files/local/calibration/benchy_petg.gcode') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            name: 'benchy_petg.gcode',
+            path: 'calibration/benchy_petg.gcode',
+            origin: 'local',
+            type: 'machinecode',
+            size: 2_845_120,
           }),
         );
         return;
