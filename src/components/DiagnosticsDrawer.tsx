@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   AlertTriangle,
   FileCode2,
@@ -28,6 +28,7 @@ export interface DiagnosticsDrawerProps {
   readonly snapshot: OctoPrintLiveSnapshot | null;
   readonly focusedFile: OctoPrintFileEntry | null;
   readonly accountResetEpoch?: number;
+  readonly sessionEpochRef?: RefObject<number>;
   readonly onClearFocusedFile: () => void;
   readonly onClose: () => void;
 }
@@ -38,6 +39,7 @@ export function DiagnosticsDrawer({
   snapshot,
   focusedFile,
   accountResetEpoch = 0,
+  sessionEpochRef,
   onClearFocusedFile,
   onClose,
 }: DiagnosticsDrawerProps) {
@@ -46,10 +48,12 @@ export function DiagnosticsDrawer({
   const [streaming, setStreaming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const requestEpochRef = useRef(0);
   const outputRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open && abortRef.current) {
+      requestEpochRef.current += 1;
       abortRef.current.abort();
       abortRef.current = null;
       setStreaming(false);
@@ -58,6 +62,7 @@ export function DiagnosticsDrawer({
 
   useEffect(() => {
     if (accountResetEpoch > 0) {
+      requestEpochRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
       setStreaming(false);
@@ -68,7 +73,9 @@ export function DiagnosticsDrawer({
 
   useEffect(() => {
     return () => {
+      requestEpochRef.current += 1;
       abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, []);
 
@@ -91,6 +98,12 @@ export function DiagnosticsDrawer({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const capturedSessionEpoch = sessionEpochRef?.current ?? 0;
+    const capturedRequestEpoch = ++requestEpochRef.current;
+    const isStale = () =>
+      abortRef.current !== controller
+      || requestEpochRef.current !== capturedRequestEpoch
+      || (sessionEpochRef !== undefined && sessionEpochRef.current !== capturedSessionEpoch);
 
     setStreaming(true);
     setErrorMessage(null);
@@ -105,9 +118,15 @@ export function DiagnosticsDrawer({
         printerLabel: connection?.label ?? null,
         signal: controller.signal,
         onDelta: (_chunk, accumulated) => {
-          setOutput(accumulated);
+          if (!isStale()) {
+            setOutput(accumulated);
+          }
         },
       });
+
+      if (isStale()) {
+        return;
+      }
 
       if (result.status === 'connection-required') {
         // <nimi-shell> opens Nimi Center cleanly on demand; do not display a duplicate toast.
@@ -119,15 +138,21 @@ export function DiagnosticsDrawer({
       if (result.text) {
         setOutput(result.text);
       }
+    } catch (error) {
+      if (isStale()) {
+        return;
+      }
+      setErrorMessage(error instanceof Error ? error.message : 'Diagnostics request failed.');
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setStreaming(false);
       }
-      setStreaming(false);
     }
   };
 
   const handleStop = () => {
+    requestEpochRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     setStreaming(false);

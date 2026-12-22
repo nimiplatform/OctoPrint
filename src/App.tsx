@@ -24,6 +24,7 @@ export function App() {
   const [sessionOnlyNoticeDismissed, setSessionOnlyNoticeDismissed] = useState(false);
   const [editingHost, setEditingHost] = useState(false);
   const [accountResetEpoch, setAccountResetEpoch] = useState(0);
+  const nimiSessionEpochRef = useRef(0);
 
   const [snapshot, setSnapshot] = useState<OctoPrintLiveSnapshot | null>(null);
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
@@ -42,10 +43,11 @@ export function App() {
   const pollCounterRef = useRef(0);
 
   // Passive Nimi lifecycle observer — never prompts on load and never wipes host config.
-  // On explicit sign-out or revocation (`retained === false`), clears ephemeral AI session output.
+  // On explicit sign-out, revocation, or view switch, clears ephemeral AI session output.
   useEffect(() => {
     return startPassiveNimiLifecycleObserver({
       onAccountSessionCleared: () => {
+        nimiSessionEpochRef.current += 1;
         setAccountResetEpoch((prev) => prev + 1);
       },
     });
@@ -262,6 +264,7 @@ export function App() {
         snapshot={snapshot}
         focusedFile={focusedFile}
         accountResetEpoch={accountResetEpoch}
+        sessionEpochRef={nimiSessionEpochRef}
         onClearFocusedFile={() => setFocusedFile(null)}
         onClose={() => setDiagnosticsOpen(false)}
       />

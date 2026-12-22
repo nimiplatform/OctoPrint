@@ -209,12 +209,12 @@ export async function streamPrintDiagnostics(
 
   let fullText = '';
   let aborted = false;
+  let cancelStreamFn: (() => Promise<void>) | null = null;
 
-  const stream = await scope.client.ai.text.streamTurn(turnInput);
   const cancelStream = () => {
     if (aborted) return;
     aborted = true;
-    void Promise.resolve(stream.cancel()).catch(() => undefined);
+    void cancelStreamFn?.().catch(() => undefined);
   };
 
   const unregister = registerActiveNimiOperation(cancelStream);
@@ -222,8 +222,17 @@ export async function streamPrintDiagnostics(
   scope.signal.addEventListener('abort', cancelStream, { once: true });
 
   try {
+    const stream = await scope.client.ai.text.streamTurn(turnInput);
+    cancelStreamFn = () => Promise.resolve(stream.cancel());
+
+    if (aborted || options.signal?.aborted || scope.signal.aborted) {
+      await Promise.resolve(stream.cancel()).catch(() => undefined);
+      return { status: 'canceled', text: fullText };
+    }
+
     for await (const event of stream as AsyncIterable<NimiLocalAppTextTurnEvent>) {
       if (aborted || options.signal?.aborted || scope.signal.aborted) {
+        await Promise.resolve(stream.cancel()).catch(() => undefined);
         return { status: 'canceled', text: fullText };
       }
       if (event.type === 'delta' && event.text) {
@@ -240,7 +249,7 @@ export async function streamPrintDiagnostics(
         return { status: 'completed', text: fullText };
       }
     }
-    return aborted
+    return aborted || options.signal?.aborted || scope.signal.aborted
       ? { status: 'canceled', text: fullText }
       : { status: 'completed', text: fullText };
   } catch (error) {

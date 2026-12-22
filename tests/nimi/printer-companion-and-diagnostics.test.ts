@@ -1,6 +1,6 @@
-import type { NimiRequireRuntimeResult } from '@nimiplatform/app-shell';
+import type { NimiRequireRuntimeResult, NimiShellElement } from '@nimiplatform/app-shell';
 import type { NimiIntegrationProviderCall, NimiLocalAppTextTurnEvent } from '@nimiplatform/sdk/app';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   encodeOctoPrintProxyBaseUrl,
   handleOctoPrintProxyRequest,
@@ -23,6 +23,8 @@ import {
 import {
   DIAGNOSTICS_SLOT_ID,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
+  registerActiveNimiOperation,
+  startPassiveNimiLifecycleObserver,
 } from '../../src/nimi/runtime';
 import { fetchOctoPrintSnapshot } from '../../src/octoprint/client';
 import { startOctoPrintTestServer } from './octoprint-test-server';
@@ -359,5 +361,261 @@ describe('OctoPrint cross-app integration provider & AI Print Diagnostics Copilo
         }) as unknown as NimiRequireRuntimeResult,
     });
     expect(blockedResult).toEqual({ status: 'connection-required' });
+  });
+
+  it('tracks Shell 0.28 snapshot/viewKey lifecycle independently from OctoPrint credentials and aborts in-flight diagnostics on account switch', async () => {
+    const octo = await startOctoPrintTestServer({
+      apiKey: 'OCTO-INDEPENDENT-KEY-99',
+      serverVersion: '1.10.2',
+      initialState: 'Printing',
+    });
+    cleanups.push(() => octo.close());
+
+    const allowlist = new OctoPrintOriginAllowlist(null);
+    const store = new OctoPrintConnectionStore(null, allowlist);
+    await store.save({ serverUrl: octo.baseUrl, apiKey: octo.apiKey, label: 'Prusa MK4' });
+
+    const fakeShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: false, view: null },
+    }) as unknown as NimiShellElement;
+    const onAbortInFlightWork = vi.fn();
+    const onTransientDisconnect = vi.fn();
+    let sessionEpoch = 0;
+    const onAccountSessionCleared = vi.fn(() => {
+      sessionEpoch += 1;
+    });
+
+    const detach = startPassiveNimiLifecycleObserver({
+      shell: fakeShell,
+      onAbortInFlightWork,
+      onTransientDisconnect,
+      onAccountSessionCleared,
+    });
+    // view === null on mount must NOT be treated as revocation
+    expect(onAccountSessionCleared).not.toHaveBeenCalled();
+
+    const cancelOp1 = vi.fn();
+    const unregisterOp1 = registerActiveNimiOperation(cancelOp1);
+
+    // 1. Transient disconnect (retained: true) aborts active AI work without clearing account state or OctoPrint host credentials
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: null,
+          viewKey: 'view-account-a',
+          retained: true,
+          reason: 'transient-disconnect',
+        },
+      }),
+    );
+    expect(cancelOp1).toHaveBeenCalledTimes(1);
+    expect(onAbortInFlightWork).toHaveBeenCalledTimes(1);
+    expect(onTransientDisconnect).toHaveBeenCalledTimes(1);
+    expect(onAccountSessionCleared).not.toHaveBeenCalled();
+    expect(store.get()?.apiKey).toBe('OCTO-INDEPENDENT-KEY-99');
+    expect(allowlist.isAllowed(octo.origin)).toBe(true);
+
+    // 2. Reconnect to SAME viewKey with a new ephemeral scope.viewKey preserves state
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'ephemeral-scope-2' },
+          viewKey: 'view-account-a',
+          retained: false,
+          reason: 'connected',
+        },
+      }),
+    );
+    expect(onAccountSessionCleared).not.toHaveBeenCalled();
+
+    // 3. Direct connected viewKey switch aborts in-flight streamPrintDiagnostics immediately (mid-stream) with zero hardware writes
+    const cancelSpy = vi.fn(async () => undefined);
+    let firstChunkDelivered!: () => void;
+    const firstChunkReady = new Promise<void>((resolve) => {
+      firstChunkDelivered = resolve;
+    });
+    let releaseSecondChunk!: () => void;
+    const secondChunkGate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+    const scopeController = new AbortController();
+    const capturedEpoch = sessionEpoch;
+    const deltas: string[] = [];
+
+    const diagPromise = streamPrintDiagnostics({
+      prompt: 'Check nozzle PID stability',
+      snapshot: null,
+      onDelta: (chunk) => {
+        if (sessionEpoch === capturedEpoch) {
+          deltas.push(chunk);
+        }
+      },
+      requireRuntimeFn: async () =>
+        ({
+          ok: true,
+          scope: {
+            signal: scopeController.signal,
+            client: {
+              ai: {
+                text: {
+                  streamTurn: async () => {
+                    async function* events() {
+                      yield { type: 'delta' as const, text: 'Nozzle stable. ' };
+                      firstChunkDelivered();
+                      await secondChunkGate;
+                      yield { type: 'delta' as const, text: 'stale-after-switch' };
+                      yield { type: 'completed' as const };
+                    }
+                    const iterator = events();
+                    return {
+                      cancel: cancelSpy,
+                      [Symbol.asyncIterator]: () => iterator,
+                    };
+                  },
+                },
+              },
+            },
+          },
+        }) as unknown as NimiRequireRuntimeResult,
+    });
+
+    await firstChunkReady;
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'ephemeral-scope-3' },
+          viewKey: 'view-account-b',
+          retained: false,
+          reason: 'connected',
+        },
+      }),
+    );
+    releaseSecondChunk();
+    const outcome = await diagPromise;
+    expect(outcome.status).toBe('canceled');
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(deltas).toEqual(['Nozzle stable. ']);
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(1);
+    expect(store.get()?.apiKey).toBe('OCTO-INDEPENDENT-KEY-99');
+    expect(octo.requests.filter((r) => r.method !== 'GET')).toHaveLength(0);
+
+    // 4. Revocation while streamTurn() is still pending cancels the stream as soon as it resolves
+    const pendingCancelSpy = vi.fn(async () => undefined);
+    let streamTurnStarted!: () => void;
+    const streamTurnPending = new Promise<void>((resolve) => {
+      streamTurnStarted = resolve;
+    });
+    let resolveStreamTurn!: () => void;
+    const releaseStreamTurn = new Promise<void>((resolve) => {
+      resolveStreamTurn = resolve;
+    });
+
+    const pendingDiagPromise = streamPrintDiagnostics({
+      prompt: 'Analyze bed warping',
+      snapshot: null,
+      requireRuntimeFn: async () =>
+        ({
+          ok: true,
+          scope: {
+            signal: scopeController.signal,
+            client: {
+              ai: {
+                text: {
+                  streamTurn: async () => {
+                    streamTurnStarted();
+                    await releaseStreamTurn;
+                    return {
+                      cancel: pendingCancelSpy,
+                      async *[Symbol.asyncIterator]() {
+                        yield { type: 'delta' as const, text: 'must-never-yield' };
+                      },
+                    };
+                  },
+                },
+              },
+            },
+          },
+        }) as unknown as NimiRequireRuntimeResult,
+    });
+
+    await streamTurnPending;
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'ephemeral-scope-4' },
+          viewKey: 'view-account-b',
+          retained: false,
+          reason: 'session-changed',
+        },
+      }),
+    );
+    resolveStreamTurn();
+    const pendingOutcome = await pendingDiagPromise;
+    expect(pendingOutcome.status).toBe('canceled');
+    expect(pendingCancelSpy).toHaveBeenCalled();
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(2);
+
+    // 5. Explicit signed-out & revoked clear Nimi state while preserving OctoPrint host credentials
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: null, viewKey: null, retained: false, reason: 'signed-out' },
+      }),
+    );
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(3);
+    fakeShell.dispatchEvent(new CustomEvent('nimi:revoked'));
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(4);
+    expect(store.get()?.apiKey).toBe('OCTO-INDEPENDENT-KEY-99');
+    expect(allowlist.isAllowed(octo.origin)).toBe(true);
+    expect(octo.requests.filter((r) => r.method !== 'GET')).toHaveLength(0);
+
+    unregisterOp1();
+    detach();
+  });
+
+  it('handles late-mount snapshot.revoked and initial snapshot.view.viewKey without treating view === null as revocation', async () => {
+    const revokedShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: true, view: null },
+    }) as unknown as NimiShellElement;
+    const onClearedRevoked = vi.fn();
+    const stopRevoked = startPassiveNimiLifecycleObserver({
+      shell: revokedShell,
+      onAccountSessionCleared: onClearedRevoked,
+    });
+    expect(onClearedRevoked).toHaveBeenCalledTimes(1);
+    stopRevoked();
+
+    const guestShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: false, view: null },
+    }) as unknown as NimiShellElement;
+    const onClearedGuest = vi.fn();
+    const stopGuest = startPassiveNimiLifecycleObserver({
+      shell: guestShell,
+      onAccountSessionCleared: onClearedGuest,
+    });
+    expect(onClearedGuest).not.toHaveBeenCalled();
+    stopGuest();
+
+    const mountedViewShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: false, view: { viewKey: 'view-initial-a', scope: null } },
+    }) as unknown as NimiShellElement;
+    const onClearedSwitch = vi.fn();
+    const stopMounted = startPassiveNimiLifecycleObserver({
+      resolveShell: async () => mountedViewShell,
+      onAccountSessionCleared: onClearedSwitch,
+    });
+    await Promise.resolve();
+    expect(onClearedSwitch).not.toHaveBeenCalled();
+    mountedViewShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'ephemeral-scope-9' },
+          viewKey: 'view-switched-b',
+          retained: false,
+          reason: 'connected',
+        },
+      }),
+    );
+    expect(onClearedSwitch).toHaveBeenCalledTimes(1);
+    stopMounted();
   });
 });

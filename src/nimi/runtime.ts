@@ -61,10 +61,12 @@ export function requireDiagnosticsRuntime(
 }
 
 export interface PassiveLifecycleObserverOptions {
+  readonly onAbortInFlightWork?: () => void;
   /** Called on transient disconnect; saved OctoPrint connection is never cleared. */
   readonly onTransientDisconnect?: () => void;
-  /** Called only on explicit sign-out or revocation (`retained === false`). */
+  /** Called on explicit sign-out, revocation, or session/view switch. */
   readonly onAccountSessionCleared?: () => void;
+  readonly shell?: NimiShellElement | null;
   readonly resolveShell?: () => Promise<NimiShellElement | null>;
 }
 
@@ -78,26 +80,59 @@ export function startPassiveNimiLifecycleObserver(
 ): () => void {
   let disposed = false;
   let attachedShell: NimiShellElement | null = null;
+  let lastViewKey: string | null = null;
 
   const handleScopeChange = (event: Event) => {
     const detail = (
       event as CustomEvent<{
-        scope?: unknown;
+        scope?: { readonly viewKey?: string | null } | null;
+        viewKey?: string | null;
         retained?: boolean;
         reason?: string;
       }>
     ).detail;
-    const nextScope = detail ? (detail.scope ?? null) : (attachedShell?.scope ?? null);
-    if (!nextScope) {
+
+    const nextScope = detail?.scope ?? null;
+    const nextViewKey = detail?.viewKey ?? attachedShell?.snapshot?.view?.viewKey ?? null;
+    const previousViewKey = lastViewKey;
+
+    if (!detail || nextScope === null) {
       abortAllActiveNimiOperations();
+      options.onAbortInFlightWork?.();
+      const viewKeyChanged =
+        previousViewKey !== null && nextViewKey !== null && nextViewKey !== previousViewKey;
       if (
-        detail?.retained === false
-        && (detail?.reason === 'revoked' || detail?.reason === 'signed-out')
+        viewKeyChanged
+        || (detail?.retained !== true
+          && (detail?.reason === 'signed-out'
+            || detail?.reason === 'revoked'
+            || detail?.reason === 'session-changed'))
       ) {
+        lastViewKey = detail?.retained === true ? nextViewKey : null;
         options.onAccountSessionCleared?.();
       } else {
+        if (detail?.retained === false) {
+          lastViewKey = null;
+        } else if (lastViewKey === null && nextViewKey !== null) {
+          lastViewKey = nextViewKey;
+        }
         options.onTransientDisconnect?.();
       }
+      return;
+    }
+
+    const switchedSession =
+      detail.reason === 'session-changed'
+      || (previousViewKey !== null && nextViewKey !== null && nextViewKey !== previousViewKey);
+
+    if (nextViewKey !== null) {
+      lastViewKey = nextViewKey;
+    }
+
+    if (switchedSession) {
+      abortAllActiveNimiOperations();
+      options.onAbortInFlightWork?.();
+      options.onAccountSessionCleared?.();
     }
   };
 
@@ -106,15 +141,17 @@ export function startPassiveNimiLifecycleObserver(
       event as CustomEvent<{ manual?: boolean; retained?: boolean }>
     ).detail;
     abortAllActiveNimiOperations();
+    options.onAbortInFlightWork?.();
     if (detail?.retained === false && detail?.manual === true) {
+      lastViewKey = null;
       options.onAccountSessionCleared?.();
-    } else {
-      options.onTransientDisconnect?.();
     }
   };
 
   const handleRevoked = () => {
+    lastViewKey = null;
     abortAllActiveNimiOperations();
+    options.onAbortInFlightWork?.();
     options.onAccountSessionCleared?.();
   };
 
@@ -126,12 +163,14 @@ export function startPassiveNimiLifecycleObserver(
     shell.addEventListener('nimi:scope-change', handleScopeChange);
     shell.addEventListener('nimi:disconnected', handleDisconnected);
     shell.addEventListener('nimi:revoked', handleRevoked);
+    if (shell.snapshot?.revoked) handleRevoked();
+    else lastViewKey = shell.snapshot?.view?.viewKey ?? null;
   };
 
-  const immediate = getNimiShell();
+  const immediate = options.shell ?? getNimiShell();
   if (immediate) {
     attach(immediate);
-  } else if (typeof document !== 'undefined') {
+  } else if (options.resolveShell || typeof document !== 'undefined') {
     const resolver =
       options.resolveShell
       ?? (() => waitForNimiShell({ timeoutMs: 8000 }).catch(() => null));
