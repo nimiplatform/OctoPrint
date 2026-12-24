@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [OctoPrint/OctoPrint](https://github.com/OctoPrint/OctoPrint)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # OctoPrint Companion (Nimi Native Desktop App)
 
 Real native Electron companion for **OctoPrint** (`carriers: [native]`), connecting directly to your own OctoPrint 3D printer host over the official OctoPrint REST API (`X-Api-Key`) with a scoped main-process proxy, read-only AI Print Diagnostics Copilot (`Alt+P`), and strictly read-only cross-app telemetry integration.

@@ -44,6 +44,6 @@ Both operations fail closed when no OctoPrint host is connected, never return ra
 
 ## Help & Upstream Project
 
-- OctoPrint Nimi Companion issues: https://github.com/nimiplatform/OctoPrint/issues
+- OctoPrint Nimi Companion issues: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream OctoPrint project (AGPL-3.0): https://github.com/OctoPrint/OctoPrint
 - Official OctoPrint REST API documentation: https://docs.octoprint.org/en/master/api/
